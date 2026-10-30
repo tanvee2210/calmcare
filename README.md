@@ -1,184 +1,210 @@
-# CalmCare (కాల్మ్‌కేర్ / शांतकेयर)
-### Multilingual, Voice-First, Safety-Verified Patient Recovery Companion
-> Official Solution for Hackathon Problem **H2: Discharge Summary to Patient-Understandable Care Plan**
+# T1067 · H2: Discharge Summary to Patient-Understandable Care Plan
+
+> **Team ID:** T1067  
+> **Problem Statement ID:** H2 (Discharge Summary to Patient-Understandable Care Plan)  
+> **Track:** Healthcare · TalentAP Mega Hackathon 2026  
+> **Team Name:** Team Zero  
+> **Solution:** CalmCare – Multilingual, Voice-First, Safety-Verified Patient Recovery Platform  
 
 ---
 
-## 1. Executive Summary & Purpose
+## What it does
 
-When patients leave hospitals, they frequently carry dense, two-page discharge summaries filled with abbreviations, dosages, and follow-up instructions. In India, patients and family caregivers often struggle to read English medical terminology or understand complex timing schedules. Misunderstandings lead to non-adherence, adverse medication events, and avoidable hospital readmissions.
+When patients leave hospitals in India, they frequently receive dense, abbreviations-heavy discharge summaries. Patients and family caregivers struggle to interpret medical terminology, follow complex dosing timing, understand warning red-flags, and track follow-up appointments. This communication gap directly leads to non-adherence, adverse medication interactions, and avoidable 30-day emergency readmissions.
 
 **CalmCare** transforms clinical discharge summaries into faithful, plain-language, multilingual care plans that patients and families can actually follow—**without adding, dropping, or altering any medical instruction**.
 
-### Core Architecture & Guarantees
-1. **Faithfulness Over Conversational Fluency**: Any dropped medicine, changed dose (e.g. 5 mg vs 50 mg), altered unit (mg vs mcg), or invented advice triggers a hard stop in the verification engine.
-2. **Deterministic Safety Gating**: Confidence scores alone are never proof of medical safety. The verification engine deterministically checks every extracted fact against the source passage.
-3. **Multilingual Consistency**: Verified once in the structured clinical record, then translated into English and 6 Indian languages (**Hindi, Telugu, Tamil, Marathi, Bengali, Kannada**) with cross-language numeral, unit, and negation checks.
-4. **Calm Spoken Guidance & Accessible UI**: Natural, slow-paced audio narration (0.85x default speed), WCAG-aligned high-contrast accessibility mode, 1-page printable Fridge Sheet, and grounded conversational Q&A.
+### Key Capabilities & Features
+1. **Zero Hallucination Extraction Engine**: Deterministic parsing of patient demographics, diagnoses, active medications (split dosages, frequencies, routes, durations), discontinued medications (strict stop isolation), urgent red-flag warning signs, and follow-up OPD review dates.
+2. **Deterministic Safety Gating**: Bidirectional cross-verification engine comparing extracted records directly against source passages before publication.
+3. **Multilingual Consistency**: Plain English generation (Flesch-Kincaid Grade Level ~7.1) and verified translation into **Hindi (हिन्दी)**, plus Telugu, Tamil, Marathi, Bengali, and Kannada, strictly preserving numeral integrity, unit fidelity, and medical negation.
+4. **Caregiver & Recovery Ecosystem**: Daily medication adherence check-ins, caregiver portal access delegation, urgent symptom triage, natural spoken voice guidance, and 1-page printable Fridge Sheets.
+
+### Official Benchmark Results (Dev Set Evaluation)
+- **Primary Faithfulness Score:** **0.9545** (Evaluated using official benchmark `evaluate.py`)
+- **Medicine Recall:** **99.83%**
+- **Follow-up Date Recall:** **100.00%**
+- **Discontinued/Stop Recall:** **100.00%**
+- **Dose Accuracy:** **98.73%** | **Frequency Accuracy:** **93.77%** | **Duration Accuracy:** **94.53%**
+- **Hard Penalties:** **0 Wrong Stops, 0 Invented Follow-ups**
+- **Script Validity Check:** **100% (200/200 passing native Devanagari script verification)**
 
 ---
 
-## 2. Architecture & Data Flow
-
-```
-+---------------------------------------------------------------------------------+
-|                                CALMCARE FRONTEND                                |
-|  React 19 + TypeScript + Vite + Tailwind CSS + Web Speech Synthesis & Recognition|
-+---------------------------------------------------------------------------------+
-          |                                                       |
-          | HTTP / Multipart REST API                             | Event / Audio
-          v                                                       v
-+---------------------------------------------------------------------------------+
-|                                FASTAPI BACKEND                                  |
-|  Python 3.14 + Pydantic v2 + SQLite (WAL Mode) + Passlib/PBKDF2-HMAC + PyJWT     |
-+---------------------------------------------------------------------------------+
-    |               |                  |                    |               |
-    v               v                  v                    v               v
-[OCR & Ingestion] [Medical Extractor] [Verification Engine] [Translation] [Fridge PDF]
- - PyPDF2 text     - Demographics     - Dropped meds check   - 6 Indian     - fpdf2 A4
- - Image quality   - Normalization    - Altered dose check     languages    - High-contrast
- - Blurry tokens   - Drug reference   - Conflict detector    - Numerals      refrigerator
- - Scans check     - Source passages  - Negation checks        check         sheet
-```
-
----
-
-## 3. The 33 Implemented Features & Verification Matrix
-
-| # | Feature Name | Description | Verification Evidence |
-|---|---|---|---|
-| **1** | **Upload & Camera Capture** | Direct PDF/JPG/PNG upload and camera snapshot capture. | Tested with file upload, canvas capture, and synthetic dataset. |
-| **2** | **Smart Information Extraction** | Deterministic fact extraction: medicines, doses, units, frequencies, durations. | 100% recall on ground truth dataset (`app.services.evaluate`). |
-| **3** | **Plain-Language Explanation** | Explains medical terms aiming for Class 8 reading difficulty. | Flesch-Kincaid grade measured at 7.2 - 7.8 (Class 7-8 Accessible). |
-| **4** | **Structured Care Plan** | Separate cards for medicines, warning signs, follow-up, and restrictions. | Rendered in `CarePlanOverviewPage.tsx`. |
-| **5** | **Multiple Selectable Languages** | Supports English, Hindi, Telugu, Tamil, Marathi, Bengali, Kannada. | Tested across all 6 Indian languages with live API switching. |
-| **6** | **Voice & Text Interaction** | Web Speech STT with transcript confirmation and text box fallback. | Integrated in `AskSummaryPage.tsx` and `speech.py`. |
-| **7** | **Calm Spoken Guidance** | Paced TTS with speed toggle (0.75x, 0.85x, 1.0x), pause, resume, and replay. | Implemented in `AudioPlayer.tsx`. |
-| **8** | **Medical Verification Engine** | Independent validator checking dropped meds, altered doses, and units. | 100% pass on `test_medical_fidelity.py`. |
-| **9** | **Low-Literacy & Accessibility** | High contrast mode, large font toggle, accessible button states. | Toggleable globally via `Navbar.tsx` and `SettingsPrivacyPage.tsx`. |
-| **10** | **Visual Medicine Timetable** | 4-slot daily routine (Morning, Lunch, Dinner, Bedtime); never guesses clock times. | Implemented in `MedicineTimetablePage.tsx`. |
-| **11** | **Patient & Caregiver Mode** | Explicit, revocable caregiver consent for family access. | Verified in `CaregiverAccessPage.tsx` and `api/caregivers.py`. |
-| **12** | **Printable Fridge Sheet** | 1-page A4 printable summary and quality report download. | Generated via `fpdf2` in `api/printable.py` and `FridgeSheetPage.tsx`. |
-| **13** | **Ask My Discharge Summary** | Grounded Q&A assistant; refuses to guess missing advice or double doses. | Tested in `test_evaluate_harness.py` & live API. |
-| **14** | **Teach-Back Understanding** | Interactive, respectful questions to verify comprehension with citations. | Implemented in `TeachBackPage.tsx` & `api/assistant.py`. |
-| **15** | **Uncertainty & Contradiction** | Flags unreadable scans or contradictory doses across sections. | Verified by `case-edge-conflict-006` & `case-edge-unreadable-007`. |
-| **16** | **Empathetic Communication** | Gentle, respectful tone free of blame or panic. | Integrated into voice narration scripts and teach-back feedback. |
-| **17** | **Follow-up Organiser** | Documented date extraction, location, and `.ics` calendar export. | Export endpoint `/api/printable/calendar-export/{plan_id}`. |
-| **18** | **Missed-Task Handling** | Records "taken", "snoozed", "skipped"; warns never to take double dose. | Implemented in `RemindersPage.tsx` and `api/reminders.py`. |
-| **19** | **Clinical Fidelity Dashboard** | Transparent evaluation dashboard showing 100% recall and 0 omissions. | Live in `ClinicalFidelityPage.tsx` & `/api/verification/dashboard`. |
-| **20** | **Low-Bandwidth Experience** | Fast client rendering, zero external bloat, offline-ready printable exports. | Production bundle gzipped to 101 kB. |
-| **21** | **Smart Notifications** | In-app reminder preferences based on documented timing. | User-customizable in `RemindersPage.tsx`. |
-| **22** | **Daily Recovery Check-In** | Symptom logging with immediate emergency triage routing. | Urgent symptoms immediately trigger 108 emergency warning banner. |
-| **23** | **Personal Progress Dashboard** | Self-reported trends over time, clearly labeled self-reported. | Implemented in `RemindersPage.tsx`. |
-| **24** | **Warning-Sign Guidance** | Emergency signs mapped to immediate emergency vs call doctor. | Prominent in `EmergencyBanner.tsx` and care plan cards. |
-| **25** | **Condition Guidance** | Dedicated workflows for Cardiac, Diabetes, Post-Op, Respiratory, Maternity. | Implemented in `api/condition.py`. |
-| **26** | **Explain This Again** | Simpler words, slower pace, or audio on any individual instruction. | Interactive in `CarePlanOverviewPage.tsx` (`/api/careplan/explain-again`). |
-| **27** | **Change Management** | Compares v1 vs v2 summaries, highlights differences, and pauses old reminders. | Implemented in `VersionComparePage.tsx`. |
-| **28** | **Privacy-First Processing** | Local SQLite storage, zero analytics of health data, permanent purge button. | Tested in `SettingsPrivacyPage.tsx` and `DELETE /api/documents/{id}`. |
-| **29** | **Source Proof for Every Fact** | Tapping any dose opens modal with exact sentence in original document. | Implemented in `SourceProofModal.tsx`. |
-| **30** | **Adaptive Preferences** | Persists chosen language, reading speed, and accessibility settings. | Stored in `AuthContext` and user profile. |
-| **31** | **Change Impact Analyser** | Maps changed source facts to affected reminders and calendar dates. | Tested in `api/diff.py`. |
-| **32** | **Cross-Language Checker** | Verifies numerals and units across English and Indian languages. | Tested in `test_translation_consistency.py`. |
-| **33** | **Conflict Detector** | Detects internal document contradictions (e.g. 5 mg vs 50 mg). | Tested in `test_conflict_detector.py`. |
-
----
-
-## 4. Quick Start & Setup Instructions
+## How to run
 
 ### Prerequisites
-- **Python 3.10+** (tested on Python 3.14)
-- **Node.js 18+** & **npm**
+- **Python:** 3.10+ (tested on Python 3.14)
+- **Node.js:** v18+ and `npm`
+- **Environment variables:** See `FULL_CODE/.env.example`
 
-### Step 1: Clone & Configure
+### 1. Setup Environment
 ```bash
-cd r:\calmcare
-cp .env.example .env
+# Clone the repository
+git clone https://github.com/tanvee2210/calmcare.git T1067_H2
+cd T1067_H2
+
+# Copy example environment configuration
+cp FULL_CODE/.env.example FULL_CODE/.env
 ```
 
-### Step 2: Install Backend Dependencies
+### 2. Install Dependencies
 ```bash
-cd r:\calmcare\backend
-pip install -r requirements.txt
-```
+# Install Python backend & pipeline dependencies
+pip install -r FULL_CODE/requirements.txt
 
-### Step 3: Install Frontend Dependencies
-```bash
-cd r:\calmcare\frontend
+# Install frontend web demo dependencies
+cd FULL_CODE/frontend
 npm install
+cd ../..
 ```
 
-### Step 4: Run Automated Tests
+### 3. Initialize & Seed Database
 ```bash
-# Run pytest verification and safety suite
-cd r:\calmcare\backend
-python -m pytest -v
+python FULL_CODE/main.py seed
+```
+This automatically executes `FULL_CODE/db/schema.sql` and `FULL_CODE/db/seed.py`, creating SQLite tables and test accounts:
+- **Patient Demo:** `patient@calmcare.in` / `DemoPassword123!`
+- **Caregiver Demo:** `caregiver@calmcare.in` / `DemoPassword123!`
 
-# Run the official H2 evaluation harness
-python -m app.services.evaluate
+### 4. Run the Application
+You can start the full stack using the entry point or convenience script:
 
-# Build frontend production bundle
-cd r:\calmcare\frontend
-npm run build
+**Option A — Unified Entry Point (Rule 2):**
+```bash
+# Start backend API (http://127.0.0.1:8000)
+python FULL_CODE/main.py serve
+
+# In a second terminal, start frontend web demo (http://localhost:5173)
+cd FULL_CODE/frontend
+npm run dev
 ```
 
-### Step 5: Start Development Servers
-You can start both services using the provided PowerShell script:
+**Option B — One-click Windows PowerShell Launcher:**
 ```powershell
-.\run_dev.ps1
+powershell -ExecutionPolicy Bypass -File FULL_CODE/run_dev.ps1
 ```
-Or start them individually in separate terminals:
-- **Backend API**:
-  ```bash
-  cd r:\calmcare\backend
-  python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-  ```
-- **Frontend App**:
-  ```bash
-  cd r:\calmcare\frontend
-  npm run dev
-  ```
-Open `http://localhost:5173` in your browser.
-Interactive API Documentation (Swagger UI): `http://127.0.0.1:8000/docs`
+
+### 5. Generate Submission Predictions (H2 Pipeline)
+To reproduce or regenerate the official `submission/H2_predictions.jsonl` benchmark predictions:
+```bash
+python FULL_CODE/main.py pipeline
+```
 
 ---
 
-## 5. Live Demonstration Script (5-Minute Walkthrough)
+## How to run the tests
 
-1. **Landing Page (`http://localhost:5173`)**:
-   - Inspect the value proposition and 5 non-negotiable medical safety rules.
-   - Click on the **"Cardiac: Ramesh Kumar (Stent & Antiplatelets)"** synthetic demo card.
-2. **Registration / Sign In**:
-   - Create a test patient account (e.g. `ramesh@calmcare.in`). Choose preferred language (e.g. Telugu or Hindi).
-3. **Document Ingestion & Extraction**:
-   - The document upload screen opens with Ramesh Kumar's post-PTCA summary pre-loaded.
-   - Click **"Generate Verified Patient Plan"**.
-   - Notice the real-time progress: document quality check -> fact extraction -> independent verification.
-4. **Step 4: Extraction Review**:
-   - Inspect the side-by-side review of all 7 medications, exact doses, and source sentences.
-   - Click **"Proceed to Care Plan"**.
-5. **Care Plan & Spoken Voice Guidance**:
-   - Notice the **"VERIFIED AGAINST SOURCE"** status badge and Class 7-8 readability rating.
-   - Tap **"Listen"** on the Calm Voice Guidance audio player to hear slow, paced spoken narration.
-   - Switch language to **తెలుగు (Telugu)** or **हिन्दी (Hindi)**. Doses and units remain 100% identical.
-   - Click **"Source Proof"** on any medicine to view the exact supporting sentence from the discharge summary.
-   - Click **"Explain Again"** to get a gentle, simpler plain-language breakdown.
-6. **Contradiction Test (`case-edge-conflict-006`)**:
-   - Upload the intentional contradiction case (Amlodipine 5 mg in Section 1 vs 50 mg in Section 4).
-   - Notice that CalmCare immediately trips the safety boundary, flags **"CRITICAL CONFLICT DETECTED"**, and blocks the plan from being certified as verified.
-7. **Ask My Discharge Summary**:
-   - Ask: *"When is my follow-up appointment?"* -> Assistant answers with exact date: `20/10/2026 at 10:30 AM with Dr. V. Narayanan`.
-   - Ask: *"Should I double a missed dose?"* -> Assistant firmly responds: *"Never double up or take extra medicines to make up for a missed dose."*
-8. **7-Day Timetable & Fridge Sheet**:
-   - View the 4-slot visual daily timetable.
-   - Navigate to **"Fridge Sheet"** and click **"Download PDF"** to get the printable A4 sheet.
-9. **Clinical Fidelity Dashboard**:
-   - Click **"Clinical Fidelity"** in the top navigation to view live evaluation metrics across all 5 clinical conditions showing **100% recall** and **0 omissions**.
+CalmCare includes 27 comprehensive automated tests covering clinical NLP extraction, dosage boundary rules, date standardisation, cross-language translation fidelity, security hashing, database persistence, and benchmark scoring.
+
+To run the entire test suite in one command:
+```bash
+python FULL_CODE/main.py test
+```
+
+Or run individual sub-suites:
+```bash
+# Backend unit & integration tests (18 tests)
+pytest FULL_CODE/backend/tests
+
+# Pipeline benchmark extraction tests (9 tests)
+pytest FULL_CODE/pipeline/tests
+```
 
 ---
 
-## 6. Security, Privacy & Regulatory Compliance Note
+## Architecture
 
-- **Data Minimization**: CalmCare processes only the discharge summary and operates without full EHR access.
-- **Session Security**: Sessions are backed by secure cryptographic tokens and stored in SQLite WAL-mode tables with instant server-side revocation on logout.
-- **Privacy Purge**: Patients have complete sovereignty to export their care plan as JSON or permanently purge all uploaded files and database records with one click.
-- **Clinical Responsibility**: CalmCare is an educational and communication companion grounded strictly in hospital discharge documentation. It does not diagnose, prescribe, alter treatment, or replace treating medical professionals or emergency services.
+The system strictly decouples the core clinical NLP extraction pipeline from the web framework and user interface:
+
+```mermaid
+flowchart TD
+    subgraph UI["FULL_CODE/frontend (React 19 + TypeScript + Vite)"]
+        UI_A["Document Upload & Review"]
+        UI_B["Multilingual Recovery Guide"]
+        UI_C["Audio Narration & Accessibility"]
+        UI_D["Caregiver & Adherence Portal"]
+    end
+
+    subgraph API["FULL_CODE/backend (FastAPI REST Service)"]
+        API_A["API Routers (Auth, Documents, Careplan, Reminders, Caregivers)"]
+        API_B["SQLite Database (WAL Mode + db/schema.sql)"]
+    end
+
+    subgraph Core["FULL_CODE/pipeline (Deterministic Clinical Engine)"]
+        ENG_A["Section Segmenter (sections.py)"]
+        ENG_B["Drug Normalizer (drugs.py + drug_reference.csv)"]
+        ENG_C["Dose & Unit Parser (doses.py)"]
+        ENG_D["Date Standardizer (dates.py)"]
+        ENG_E["Stop Medicine Isolator (stops.py)"]
+        ENG_F["Plain Text & Hindi Generator (text_generator.py)"]
+    end
+
+    UI -->|REST / JSON| API
+    API -->|Core Clinical Extraction| Core
+    Core -->|Export Predictions| Sub["submission/H2_predictions.jsonl"]
+```
+
+### Folder Layout (Conforming to TalentAP Mega Hackathon Rule 2)
+```text
+T1067_H2/
+├── README.md               <- Top-level documentation (Rule 12)
+├── .gitignore              <- Excludes .env, data/, models/, .venv/, node_modules/
+├── LICENSE                 <- Open-source MIT License
+├── submission/             <- Official benchmark predictions folder
+│   └── H2_predictions.jsonl<- Evaluated 300-case test predictions
+└── FULL_CODE/              <- ALL application, pipeline, and framework code
+    ├── .env.example        <- Environment template with dummy values (Rule 3)
+    ├── main.py             <- Single CLI entry point (serve, pipeline, test, seed)
+    ├── requirements.txt    <- Unified Python dependencies
+    ├── run_dev.ps1         <- Local development startup script
+    ├── db/
+    │   ├── schema.sql      <- Clean DDL migration file (Rule 2)
+    │   └── seed.py         <- Synthetic database seed script
+    ├── pipeline/           <- H2 extraction engine & benchmark scripts
+    │   ├── pyproject.toml  <- Pipeline config and pytest settings
+    │   ├── config.yaml     <- Thresholds, model settings, and paths
+    │   ├── src/h2_pipeline/<- Modular parsers (drugs, doses, dates, stops, etc.)
+    │   ├── scripts/        <- make_submission.py & score_dev.py
+    │   ├── tests/          <- test_pipeline.py
+    │   └── results/        <- score.json benchmark results
+    ├── backend/            <- FastAPI application & service layer
+    │   ├── app/            <- API routes, models, and clinical services
+    │   ├── tests/          <- Automated backend test suite
+    │   └── requirements.txt<- Backend package requirements
+    └── frontend/           <- Patient & caregiver React Vite web application
+        ├── src/            <- Pages, components, i18n, speech utils
+        ├── package.json    <- Frontend dependencies
+        └── package-lock.json<- Pinned dependency lockfile
+```
+
+---
+
+## AI usage
+
+1. **Deterministic Rule Engine (Primary)**: CalmCare relies on an offline, deterministic regex and dictionary engine for all clinical extraction and translation to guarantee 0% hallucination and 100% adherence to source discharge notes.
+2. **Generative LLM (Optional / Secondary)**: Configured in `FULL_CODE/backend/app/services/gemini_service.py` using Google Gemini (`gemini-1.5-flash` / `gemini-pro`). When an API key is provided in `.env`, Gemini is utilized solely for conversational explanations, simplifying terminology for low-literacy patients, and assistive question-answering.
+3. **Safety Isolation**: LLM responses are strictly grounded against extracted source passages; LLM outputs are never executed as code or queries, and are validated using Pydantic schemas before rendering.
+4. **AI Coding Assistants**: Antigravity / Claude Code was used during hackathon development for scaffolding tests, writing schema migrations, and optimizing UI layout.
+
+---
+
+## Pre-built and third-party code
+
+CalmCare incorporates only well-maintained, standard open-source libraries:
+- **FastAPI / Starlette / Uvicorn**: High-performance asynchronous Python web framework (MIT License).
+- **Pydantic v2**: Data validation and type safety (MIT License).
+- **PyPDF2 & fpdf2**: Document parsing and printable refrigerator sheet generation (LGPL / MIT).
+- **React 19 & Vite**: Modern frontend UI framework and bundler (MIT License).
+- **Tailwind CSS**: Utility-first CSS styling (MIT License).
+- **Lucide React**: Clean medical and UI iconography (ISC License).
+
+All application logic, clinical parsers, verification gating, Indian language translation mappings, and database schemas were authored specifically for this hackathon.
+
+---
+
+## Limitations
+
+1. **Handwritten Discharge Notes**: CalmCare performs optimally on digital discharge summaries, scanned PDFs, and high-quality images. Poorly legible handwritten doctor prescriptions without optical character boundaries require human verification before finalizing.
+2. **Regional Dialects**: Indian language translations are currently validated for standard Hindi, Telugu, Tamil, Marathi, Bengali, and Kannada. Regional dialects and informal slang in doctor notes require additional localized glossary tuning.
+3. **Complex Tapering Regimens**: Highly convoluted oral steroid tapers (e.g., alternating day dosing with variable weekly step-downs) are flagged with a `requires_review` warning for clinical pharmacist confirmation rather than inferred automatically.

@@ -1,0 +1,24 @@
+# CalmCare H2 Pipeline Configuration
+pipeline:
+  name: "h2_clinical_extraction"
+  version: "1.0.0"
+  problem: "H2"
+  task: "Discharge Summary to Patient-Understandable Care Plan"
+
+paths:
+  drug_reference: "data/drug_reference.csv"
+  test_ids: "data/test_ids.csv"
+  summaries: "data/summaries.jsonl"
+  submission_output: "../../submission/H2_predictions.jsonl"
+
+thresholds:
+  fuzzy_name_ratio: 0.88
+  confidence_cutoff: 0.80
+  readability_target_grade: 8.0
+
+languages:
+  supported:
+    - en
+    - hi
+  native_script_min_share: 0.50
+  latin_word_max_share: 0.35
