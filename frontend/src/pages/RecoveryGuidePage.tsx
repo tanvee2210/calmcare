@@ -2,11 +2,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   Heart, ShieldCheck, Pill, Calendar, AlertTriangle, Activity,
   CheckCircle2, Volume2, Pause, Play, Square, Download, Share2,
-  FileText, ExternalLink, HelpCircle, ChevronRight, RefreshCw, MessageSquare
+  FileText, ExternalLink, HelpCircle, ChevronRight, RefreshCw, MessageSquare, Users
 } from 'lucide-react';
 import { api } from '../utils/api';
 import { CarePlan, MedicineItem, WarningSignItem, FollowUpAppointment, DietActivityInstruction } from '../types';
 import { t } from '../utils/i18n';
+import { getSpeechVoice, getSpeechLangCode, cleanTextForSpeech } from '../utils/speech';
 import { ExplainAgainModal } from '../components/ExplainAgainModal';
 import { SourceProofModal } from '../components/SourceProofModal';
 import { useAuth } from '../context/AuthContext';
@@ -16,13 +17,23 @@ interface RecoveryGuidePageProps {
 }
 
 export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate }) => {
-  const { language } = useAuth();
+  const { language, activePlan } = useAuth();
   const currentLang = language || 'en';
 
-  const [carePlan, setCarePlan] = useState<CarePlan | null>(null);
+  const [carePlan, setCarePlan] = useState<CarePlan | null>(activePlan || null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [activeLanguage, setActiveLanguage] = useState<string>(currentLang);
+
+  // Caregiver Monitoring Mode State
+  const [caregiverInfo, setCaregiverInfo] = useState<{ patient_id: string; patient_name: string; permissions?: string[] } | null>(() => {
+    try {
+      const saved = sessionStorage.getItem('calmcare_caregiver_mode');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
 
   // Spoken Guide State
   const [isAudioPlaying, setIsAudioPlaying] = useState<boolean>(false);
@@ -64,6 +75,8 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
         let data: CarePlan | null = null;
         if (planId) {
           data = await api.get<CarePlan>(`/api/careplan/${planId}`);
+        } else if (activePlan) {
+          data = activePlan;
         } else {
           // Fetch most recent document's care plan
           const docs = await api.get<any[]>('/api/documents/list');
@@ -127,42 +140,42 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
       {
         id: 'why_admitted',
         title: t('sec_why_admitted', activeLanguage),
-        text: `Why you were in the hospital. ${carePlan.admission_reason || carePlan.patient_summary || carePlan.plain_diagnosis}.`
+        text: `${t('sec_why_admitted', activeLanguage)}. ${carePlan.admission_reason || carePlan.patient_summary || carePlan.plain_diagnosis}.`
       },
       {
         id: 'findings',
         title: t('sec_findings', activeLanguage),
-        text: `What the hospital found. Your primary diagnosis is ${carePlan.plain_diagnosis}. ${carePlan.hospital_course ? 'Findings: ' + carePlan.hospital_course : ''}`
+        text: `${t('sec_findings', activeLanguage)}. ${carePlan.plain_diagnosis}. ${carePlan.hospital_course ? carePlan.hospital_course : ''}`
       },
       {
         id: 'medicines',
         title: t('sec_medicines', activeLanguage),
-        text: `Your discharge medications. You have ${carePlan.medicines.length} prescribed medicines. ` +
-          carePlan.medicines.map(m => `${m.name}, take ${m.dose} ${m.unit}, ${m.frequency}. ${m.timing || ''}. ${m.plain_purpose ? 'This ' + m.plain_purpose : ''}`).join('. ')
+        text: `${t('sec_medicines', activeLanguage)}. ` +
+          carePlan.medicines.map(m => `${m.name}, ${m.dose} ${m.unit}, ${m.frequency}. ${m.timing || ''}. ${m.plain_purpose || ''}`).join('. ')
       },
       {
         id: 'home_care',
         title: t('sec_home_care', activeLanguage),
-        text: `What you should do at home. ` +
+        text: `${t('sec_home_care', activeLanguage)}. ` +
           carePlan.instructions.map(i => `${i.plain_language_explanation}`).join('. ')
       },
       {
         id: 'warnings',
         title: t('sec_warnings', activeLanguage),
-        text: `Warning signs to watch for. If you notice ` +
-          carePlan.warning_signs.map(w => `${w.sign}, you must ${w.action_required}`).join('. ')
+        text: `${t('sec_warnings', activeLanguage)}. ` +
+          carePlan.warning_signs.map(w => `${w.sign}: ${w.action_required}`).join('. ')
       },
       {
         id: 'appointment',
         title: t('sec_appointment', activeLanguage),
         text: carePlan.follow_ups.length > 0
-          ? `Your next hospital visit is on ${carePlan.follow_ups[0].date || 'the scheduled date'} ${carePlan.follow_ups[0].doctor ? 'with ' + carePlan.follow_ups[0].doctor : ''}.`
-          : "Please contact your clinic to confirm your routine follow-up appointment."
+          ? `${t('sec_appointment', activeLanguage)}. ${carePlan.follow_ups[0].date || ''} ${carePlan.follow_ups[0].doctor ? carePlan.follow_ups[0].doctor : ''}.`
+          : `${t('sec_appointment', activeLanguage)}.`
       },
       {
         id: 'checklist',
         title: t('sec_checklist', activeLanguage),
-        text: `Your recovery checklist. ` + (carePlan.checklist || []).join('. ')
+        text: `${t('sec_checklist', activeLanguage)}. ` + (carePlan.checklist || []).join('. ')
       }
     ];
     return items;
@@ -188,13 +201,16 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
 
     setCurrentSectionIndex(index);
     const sec = sectionsToRead[index];
-    const utterance = new SpeechSynthesisUtterance(sec.text);
+    const cleaned = cleanTextForSpeech(sec.text, activeLanguage);
+    const utterance = new SpeechSynthesisUtterance(cleaned);
     utterance.rate = audioSpeed;
     utterance.pitch = 1.0;
+    utterance.lang = getSpeechLangCode(activeLanguage);
 
-    const voices = window.speechSynthesis.getVoices();
-    const voice = voices.find(v => v.lang.startsWith(activeLanguage) || v.lang.includes('IN'));
-    if (voice) utterance.voice = voice;
+    const voice = getSpeechVoice(activeLanguage);
+    if (voice) {
+      utterance.voice = voice;
+    }
 
     utterance.onend = () => {
       readSection(index + 1);
@@ -277,27 +293,8 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
     setDownloadingFridge(true);
 
     try {
-      const response = await fetch(`/api/printable/fridge-sheet/${carePlan.id}?lang=${activeLanguage}`, {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('calmcare_token') || ''}`
-        }
-      });
-
-      if (!response.ok) {
-        // Fallback to navigating to fridge sheet page for browser print
-        if (onNavigate) onNavigate('fridgesheet');
-        return;
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `CalmCare_Recovery_Guide_${carePlan.id.slice(0, 8)}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.URL.revokeObjectURL(url);
+      const fallback = `CalmCare_Recovery_Sheet_${carePlan.id.slice(0, 8)}_${activeLanguage}.pdf`;
+      await api.download(`/api/printable/fridge-sheet/${carePlan.id}?lang=${encodeURIComponent(activeLanguage)}`, fallback);
     } catch (err) {
       console.error("Direct PDF download error, redirecting to printable view:", err);
       if (onNavigate) onNavigate('fridgesheet');
@@ -348,6 +345,34 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
 
   return (
     <div className="min-h-screen bg-slate-50/70 pb-20">
+      {/* Caregiver Monitoring Mode Banner */}
+      {caregiverInfo && (
+        <div className="bg-gradient-to-r from-teal-900 via-teal-800 to-emerald-900 text-white rounded-2xl p-4 sm:p-5 mb-6 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-teal-700">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
+              <Users className="w-5 h-5 text-teal-300" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-teal-200">{t('lbl_caregiver_mode', activeLanguage)}</span>
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/30 text-emerald-200 border border-emerald-400/30">ACTIVE</span>
+              </div>
+              <h2 className="text-base sm:text-lg font-bold text-white">{t('lbl_viewing_plan_for', activeLanguage)} {caregiverInfo.patient_name}</h2>
+              <p className="text-xs text-teal-200">{t('lbl_authorized_desc', activeLanguage)}</p>
+            </div>
+          </div>
+          <button
+            onClick={() => {
+              sessionStorage.removeItem('calmcare_caregiver_mode');
+              if (onNavigate) onNavigate('caregivers');
+            }}
+            className="px-4 py-2.5 rounded-xl bg-white text-teal-900 hover:bg-teal-50 text-xs font-bold transition-all shadow-sm shrink-0 flex items-center gap-1.5 active:scale-95"
+          >
+            {t('lbl_back_to_caregiver', activeLanguage)}
+          </button>
+        </div>
+      )}
+
       {/* Top Banner / Header Card */}
       <div className="bg-white border border-slate-200 rounded-3xl shadow-xs mb-8 overflow-hidden relative z-0">
         <div className="max-w-5xl mx-auto px-5 sm:px-8 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
@@ -413,12 +438,12 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
               </div>
               <div>
                 <span className="text-[10px] font-black text-emerald-300 uppercase tracking-wider block">
-                  CalmCare Spoken Guide
+                  {t('lbl_spoken_guide', activeLanguage)}
                 </span>
                 <span className="text-xs text-white font-semibold">
                   {isAudioPlaying
-                    ? `Reading: ${sectionsToRead[currentSectionIndex]?.title || 'Recovery Guide'}`
-                    : "Listen to your complete recovery instructions in a calm voice"}
+                    ? `${t('lbl_reading_section', activeLanguage)}: ${sectionsToRead[currentSectionIndex]?.title || t('guide_title', activeLanguage)}`
+                    : t('lbl_listen_calm_voice', activeLanguage)}
                 </span>
               </div>
             </div>
@@ -497,10 +522,10 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
                 1
               </div>
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-xl font-bold text-slate-900">
                   {t('sec_why_admitted', activeLanguage)}
                 </h2>
-                <span className="text-xs text-slate-500">Reason for admission in plain words</span>
+                <span className="text-sm text-slate-500">{t('sec_sub_why_admitted', activeLanguage)}</span>
               </div>
             </div>
             <button
@@ -512,19 +537,19 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
             </button>
           </div>
 
-          <div className="bg-slate-50/70 rounded-xl p-4 border border-slate-200/80">
-            <p className="text-base text-slate-800 leading-relaxed font-medium">
-              {carePlan.admission_reason || carePlan.patient_summary || "You were admitted for specialized inpatient evaluation and management as documented by your care team."}
+          <div className="bg-slate-50/70 rounded-xl p-5 border border-slate-200/80">
+            <p className="text-[17px] sm:text-lg text-slate-800 leading-relaxed font-normal">
+              {carePlan.admission_reason || carePlan.patient_summary || t('lbl_default_admission', activeLanguage)}
             </p>
             {carePlan.admission_reason && (
               <div className="mt-3 pt-2.5 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
-                <span>Directly sourced from admission records</span>
+                <span>{t('lbl_sourced_from_admission', activeLanguage)}</span>
                 <button
                   onClick={() => openSourceModal("Reason for Admission", carePlan.admission_reason || "")}
                   className="text-teal-700 hover:underline flex items-center gap-1"
                 >
                   <FileText className="w-3 h-3" />
-                  View Original Text
+                  {t('lbl_view_original', activeLanguage)}
                 </button>
               </div>
             )}
@@ -544,10 +569,10 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
                 2
               </div>
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-xl font-bold text-slate-900">
                   {t('sec_findings', activeLanguage)}
                 </h2>
-                <span className="text-xs text-slate-500">Documented diagnosis and important test findings</span>
+                <span className="text-sm text-slate-500">{t('sec_sub_findings', activeLanguage)}</span>
               </div>
             </div>
             <button
@@ -560,18 +585,18 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
           </div>
 
           <div className="space-y-3">
-            <div className="p-4 rounded-xl bg-purple-50/50 border border-purple-200/70">
+            <div className="p-5 rounded-xl bg-purple-50/50 border border-purple-200/70">
               <div className="text-xs font-bold text-purple-900 uppercase tracking-wider mb-1">
-                Primary Diagnosis:
+                {t('lbl_primary_diagnosis', activeLanguage)}
               </div>
-              <p className="text-base font-semibold text-slate-900">
+              <p className="text-lg sm:text-xl font-bold text-slate-900 leading-snug">
                 {carePlan.plain_diagnosis}
               </p>
             </div>
 
             {carePlan.hospital_course && (
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 leading-relaxed">
-                <span className="font-semibold text-slate-900 block mb-1">Hospital Course & Test Findings:</span>
+              <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 text-[16px] sm:text-[17px] text-slate-800 leading-relaxed font-normal">
+                <span className="font-bold text-slate-900 block mb-1">{t('lbl_hospital_course', activeLanguage)}</span>
                 {carePlan.hospital_course}
               </div>
             )}
@@ -589,19 +614,21 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
                 3
               </div>
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-xl font-bold text-slate-900">
                   {t('sec_treatments', activeLanguage)}
                 </h2>
-                <span className="text-xs text-slate-500">Procedures and interventions completed during your stay</span>
+                <span className="text-sm text-slate-500">{t('sec_sub_treatments', activeLanguage)}</span>
               </div>
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-            <p className="text-sm font-medium text-slate-800 leading-relaxed">
+          <div className="p-5 rounded-xl bg-slate-50 border border-slate-200">
+            <p className="text-[16px] sm:text-[17px] font-normal text-slate-800 leading-relaxed">
               {carePlan.hospital_course
                 ? carePlan.hospital_course
-                : `Treatments and medical monitoring were performed for ${carePlan.plain_diagnosis}. Please adhere to the post-treatment discharge medication and care plan outlined below.`}
+                : (activeLanguage === 'hi'
+                    ? `${carePlan.plain_diagnosis} के लिए अस्पताल में आवश्यक चिकित्सीय निगरानी और उपचार किए गए। कृपया नीचे दी गई दवाओं और रिकवरी योजना का पालन करें।`
+                    : `Treatments and medical monitoring were performed for ${carePlan.plain_diagnosis}. Please adhere to the post-treatment discharge medication and care plan outlined below.`)}
             </p>
           </div>
         </section>
@@ -619,11 +646,11 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
                 4 & 5
               </div>
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-xl font-bold text-slate-900">
                   {t('sec_medicines', activeLanguage)}
                 </h2>
-                <span className="text-xs text-slate-500">
-                  {t('sec_how_to_take', activeLanguage)} — Exact prescribed doses, units, and frequencies preserved faithfully
+                <span className="text-sm text-slate-500">
+                  {t('sec_how_to_take', activeLanguage)} — {t('sec_sub_medicines', activeLanguage)}
                 </span>
               </div>
             </div>
@@ -631,7 +658,7 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
               onClick={() => onNavigate && onNavigate('timetable')}
               className="text-xs font-semibold text-teal-700 hover:underline flex items-center gap-1"
             >
-              View Full Timetable <ChevronRight className="w-3.5 h-3.5" />
+              {t('lbl_view_timetable', activeLanguage)} <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
@@ -639,74 +666,104 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
             {carePlan.medicines.map((med, idx) => (
               <div
                 key={med.id || idx}
-                className="p-4 rounded-xl border border-slate-200 bg-white hover:border-teal-300 transition-all shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4"
+                className="p-5 rounded-2xl border border-slate-200 bg-white hover:border-teal-300 transition-all shadow-xs flex flex-col md:flex-row md:items-start justify-between gap-5"
               >
-                <div className="space-y-1.5 flex-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-bold text-slate-900 text-base">{med.name}</span>
-                    <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-teal-50 text-teal-800 border border-teal-200">
-                      {med.dose} {med.unit}
-                    </span>
-                    <span className="px-2 py-0.5 rounded text-xs font-semibold bg-slate-100 text-slate-700">
-                      {med.frequency}
-                    </span>
-                    {med.is_critical_flag && (
-                      <span className="px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-300">
-                        Review Needed: {med.flag_reason || 'Check with pharmacist'}
-                      </span>
+                <div className="space-y-3 flex-1">
+                  {/* Header: Name, Generic / Strength, Review Badge */}
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-extrabold text-slate-900 text-lg tracking-tight">{med.name}</span>
+                      {med.requires_review || med.is_critical_flag ? (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300 flex items-center gap-1">
+                          {t('lbl_needs_confirmation', activeLanguage)}
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
+                          {t('lbl_verified_sourced', activeLanguage)}
+                        </span>
+                      )}
+                    </div>
+                    {(med.generic_name || med.strength) && (
+                      <p className="text-xs text-slate-500 font-semibold mt-0.5">
+                        {med.generic_name && <span>{t('lbl_generic', activeLanguage)}: {med.generic_name}</span>}
+                        {med.generic_name && med.strength && <span className="mx-1.5">•</span>}
+                        {med.strength && <span>{t('lbl_strength', activeLanguage)}: {med.strength}</span>}
+                      </p>
                     )}
                   </div>
 
-                  {/* Timing and Duration */}
-                  <div className="text-xs text-slate-600 flex flex-wrap items-center gap-3">
-                    {med.timing && (
+                  {/* Grid of Key Prescription Attributes */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-50/70 p-3.5 rounded-xl border border-slate-100 text-xs text-slate-700">
+                    <div>
+                      <span className="font-bold text-slate-900 block mb-0.5">{t('lbl_prescribed_dose', activeLanguage)}</span>
+                      <span className="font-mono font-bold text-teal-800">
+                        {med.prescribed_dose || (med.dose && med.dose !== "Not specified" ? `${med.dose} ${med.unit}` : t('guide_not_specified', activeLanguage))}
+                      </span>
+                      {med.route && <span className="ml-2 text-slate-500">({med.route})</span>}
+                    </div>
+
+                    <div>
+                      <span className="font-bold text-slate-900 block mb-0.5">{t('lbl_frequency', activeLanguage)}</span>
+                      <span className="font-semibold text-slate-800">
+                        {med.frequency || t('guide_not_specified', activeLanguage)}
+                      </span>
+                    </div>
+
+                    <div>
+                      <span className="font-bold text-slate-900 block mb-0.5">{t('lbl_timing', activeLanguage)}</span>
+                      <span className="text-slate-700">
+                        {med.timing || t('guide_not_specified', activeLanguage)}
+                      </span>
+                    </div>
+
+                    <div>
+                      <span className="font-bold text-slate-900 block mb-0.5">{t('lbl_duration', activeLanguage)}</span>
                       <span className="font-medium text-slate-800">
-                        🕒 <strong>When:</strong> {med.timing}
+                        {med.duration || t('guide_not_specified', activeLanguage)}
                       </span>
-                    )}
-                    {med.duration && (
-                      <span className="text-slate-500">
-                        ⏳ <strong>Duration:</strong> {med.duration}
-                      </span>
-                    )}
+                    </div>
                   </div>
 
                   {/* Plain Purpose — Highlighted from Drug Reference */}
-                  <div className="mt-1 pt-1.5 border-t border-slate-100 flex items-start gap-1.5 text-xs">
-                    <Pill className="w-3.5 h-3.5 text-teal-600 shrink-0 mt-0.5" />
-                    <span className="text-slate-700">
-                      <strong>What it does: </strong>
+                  <div className="pt-2 flex items-start gap-2 text-xs">
+                    <Pill className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
+                    <div className="text-slate-800">
+                      <strong>{t('lbl_what_it_does', activeLanguage)}: </strong>
                       {med.plain_purpose ? (
                         <span>
                           {med.plain_purpose}{" "}
-                          <span className="text-[10px] text-teal-700 font-medium px-1.5 py-0.2 bg-teal-50 rounded border border-teal-200">
-                            Approved Reference
+                          <span className="text-[10px] text-teal-800 font-bold px-1.5 py-0.5 bg-teal-50 rounded border border-teal-200 ml-1">
+                            {t('lbl_approved_reference', activeLanguage)}
                           </span>
                         </span>
                       ) : (
                         <span className="text-slate-500 italic">
-                          Purpose not explicitly documented in discharge text; confirm with pharmacist.
+                          {t('lbl_purpose_unconfirmed', activeLanguage)}
                         </span>
                       )}
-                    </span>
+                    </div>
+                  </div>
+
+                  {/* Source Citation */}
+                  <div className="pt-1.5 flex items-center justify-between text-[11px] text-slate-500 border-t border-slate-100">
+                    <span className="truncate max-w-md">{t('lbl_source_page', activeLanguage)} {med.page_number || 1} • &ldquo;{med.source_passage.slice(0, 70)}...&rdquo;</span>
+                    <button
+                      onClick={() => openSourceModal(med.name, med.source_passage, med.page_number)}
+                      className="text-teal-700 hover:underline flex items-center gap-1 font-semibold shrink-0"
+                    >
+                      <FileText className="w-3.5 h-3.5" /> {t('lbl_view_proof', activeLanguage)}
+                    </button>
                   </div>
                 </div>
 
                 {/* Actions per medicine */}
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex sm:flex-col items-center gap-2 shrink-0 pt-1">
                   <button
                     onClick={() => openExplainModal(med.id, med.name)}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors flex items-center gap-1"
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors flex items-center gap-1 active:scale-95 shadow-2xs"
                   >
-                    <RefreshCw className="w-3 h-3 text-slate-500" />
+                    <RefreshCw className="w-3.5 h-3.5 text-slate-600" />
                     {t('guide_explain_again', activeLanguage)}
-                  </button>
-                  <button
-                    onClick={() => openSourceModal(med.name, med.source_passage, med.page_number)}
-                    className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors"
-                    title="View source citation from discharge summary"
-                  >
-                    <FileText className="w-4 h-4" />
                   </button>
                 </div>
               </div>
@@ -727,10 +784,10 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
                 6
               </div>
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-xl font-bold text-slate-900">
                   {t('sec_home_care', activeLanguage)}
                 </h2>
-                <span className="text-xs text-slate-500">Diet, physical activity, wound care, and restrictions</span>
+                <span className="text-sm text-slate-500">{t('sec_sub_home_care', activeLanguage)}</span>
               </div>
             </div>
             <button
@@ -742,20 +799,20 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {carePlan.instructions.map((inst, idx) => (
               <div
                 key={inst.id || idx}
-                className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 flex items-start gap-3"
+                className="p-5 rounded-xl border border-slate-200 bg-slate-50/50 flex items-start gap-3.5"
               >
                 <div className="p-2 rounded-lg bg-white border border-slate-200 text-teal-600 shrink-0">
-                  <Activity className="w-4 h-4" />
+                  <Activity className="w-5 h-5" />
                 </div>
                 <div className="flex-1">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-600 block">
                     {inst.category.replace('_', ' ')}
                   </span>
-                  <p className="text-sm font-medium text-slate-800 mt-0.5">
+                  <p className="text-[16px] sm:text-[17px] font-normal text-slate-800 mt-1 leading-relaxed">
                     {inst.plain_language_explanation}
                   </p>
                 </div>
@@ -777,10 +834,10 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
                 7
               </div>
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-xl font-bold text-slate-900">
                   {t('sec_warnings', activeLanguage)}
                 </h2>
-                <span className="text-xs text-slate-500">Documented red flags and required emergency actions</span>
+                <span className="text-sm text-slate-500">{t('sec_sub_warnings', activeLanguage)}</span>
               </div>
             </div>
             <a
@@ -788,29 +845,29 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
               className="text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-lg border border-red-200 transition-colors flex items-center gap-1.5"
             >
               <AlertTriangle className="w-3.5 h-3.5 text-red-600" />
-              Emergency 108 / 1066
+              {t('lbl_emergency_call_108', activeLanguage)}
             </a>
           </div>
 
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             {carePlan.warning_signs.map((warn, idx) => (
               <div
                 key={warn.id || idx}
-                className={`p-4 rounded-xl border flex items-start justify-between gap-4 ${
+                className={`p-5 rounded-xl border flex items-start justify-between gap-4 ${
                   warn.urgency_level === 'immediate_emergency'
                     ? 'bg-red-50/50 border-red-200'
                     : 'bg-amber-50/50 border-amber-200'
                 }`}
               >
-                <div className="flex items-start gap-3">
+                <div className="flex items-start gap-3.5">
                   <AlertTriangle
-                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                    className={`w-6 h-6 shrink-0 mt-0.5 ${
                       warn.urgency_level === 'immediate_emergency' ? 'text-red-600' : 'text-amber-600'
                     }`}
                   />
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-900 text-sm">{warn.sign}</span>
+                      <span className="font-bold text-slate-900 text-base sm:text-lg">{warn.sign}</span>
                       <span
                         className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
                           warn.urgency_level === 'immediate_emergency'
@@ -818,21 +875,21 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
                             : 'bg-amber-100 text-amber-800'
                         }`}
                       >
-                        {warn.urgency_level === 'immediate_emergency' ? 'Immediate Emergency' : 'Call Doctor'}
+                        {warn.urgency_level === 'immediate_emergency' ? t('lbl_immediate_emergency', activeLanguage) : t('lbl_call_doctor', activeLanguage)}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-600 mt-1">
-                      <strong>Plain meaning:</strong> {warn.plain_meaning}
+                    <p className="text-[15px] sm:text-base text-slate-700 mt-1 leading-relaxed">
+                      <strong>{t('lbl_plain_meaning', activeLanguage)}:</strong> {warn.plain_meaning}
                     </p>
-                    <p className="text-xs font-semibold text-slate-800 mt-1">
-                      👉 <strong>Action Required:</strong> {warn.action_required}
+                    <p className="text-[15px] sm:text-base font-semibold text-slate-900 mt-1 leading-relaxed">
+                      👉 <strong>{t('lbl_action_required', activeLanguage)}:</strong> {warn.action_required}
                     </p>
                   </div>
                 </div>
 
                 <button
                   onClick={() => openExplainModal(warn.id, warn.sign)}
-                  className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
                 >
                   {t('guide_explain_again', activeLanguage)}
                 </button>
@@ -854,10 +911,10 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
                 8
               </div>
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-xl font-bold text-slate-900">
                   {t('sec_appointment', activeLanguage)}
                 </h2>
-                <span className="text-xs text-slate-500">Date, department, doctor, and location</span>
+                <span className="text-sm text-slate-500">{t('sec_sub_appointment', activeLanguage)}</span>
               </div>
             </div>
             <button
@@ -873,44 +930,44 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
             <div className="p-5 rounded-xl bg-indigo-50/40 border border-indigo-200">
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-800">Date</span>
-                  <div className="text-base font-extrabold text-slate-900 mt-0.5">
+                  <span className="text-xs font-bold uppercase tracking-wider text-indigo-800">{t('lbl_date', activeLanguage)}</span>
+                  <div className="text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5">
                     {carePlan.follow_ups[0].date || "As scheduled"}
                   </div>
                 </div>
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-800">Time</span>
-                  <div className="text-sm font-semibold text-slate-900 mt-0.5">
-                    {carePlan.follow_ups[0].time || "Morning clinic"}
+                  <span className="text-xs font-bold uppercase tracking-wider text-indigo-800">{t('lbl_time', activeLanguage)}</span>
+                  <div className="text-base font-semibold text-slate-900 mt-0.5">
+                    {carePlan.follow_ups[0].time || (activeLanguage === 'hi' ? 'सुबह क्लिनिक' : 'Morning clinic')}
                   </div>
                 </div>
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-800">Doctor</span>
-                  <div className="text-sm font-semibold text-slate-900 mt-0.5">
-                    {carePlan.follow_ups[0].doctor || "Attending Physician"}
+                  <span className="text-xs font-bold uppercase tracking-wider text-indigo-800">{t('lbl_doctor', activeLanguage)}</span>
+                  <div className="text-base font-semibold text-slate-900 mt-0.5">
+                    {carePlan.follow_ups[0].doctor || (activeLanguage === 'hi' ? 'परामर्शदाता चिकित्सक' : 'Attending Physician')}
                   </div>
                 </div>
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-800">Department</span>
-                  <div className="text-sm font-semibold text-slate-900 mt-0.5">
-                    {carePlan.follow_ups[0].department || "Outpatient Clinic"}
+                  <span className="text-xs font-bold uppercase tracking-wider text-indigo-800">{t('lbl_department', activeLanguage)}</span>
+                  <div className="text-base font-semibold text-slate-900 mt-0.5">
+                    {carePlan.follow_ups[0].department || (activeLanguage === 'hi' ? 'ओपीडी (OPD)' : 'Outpatient Clinic')}
                   </div>
                 </div>
               </div>
 
-              <div className="mt-4 pt-3 border-t border-indigo-200/60 text-xs text-indigo-950 flex items-center justify-between">
-                <span>Please bring your discharge summary and current medicine strips to this appointment.</span>
+              <div className="mt-4 pt-3 border-t border-indigo-200/60 text-sm text-indigo-950 flex items-center justify-between">
+                <span>{t('lbl_bring_summary_note', activeLanguage)}</span>
                 <button
                   onClick={() => openSourceModal("Follow-up appointment", carePlan.follow_ups[0].source_passage)}
                   className="font-semibold underline hover:text-indigo-800"
                 >
-                  Source Proof
+                  {t('lbl_source_proof', activeLanguage)}
                 </button>
               </div>
             </div>
           ) : (
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-600">
-              No explicit follow-up appointment date was specified in this summary. Please call your hospital's reception to schedule a review visit.
+              {t('lbl_no_fu_appointment', activeLanguage)}
             </div>
           )}
         </section>
@@ -928,10 +985,10 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
                 9
               </div>
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-xl font-bold text-slate-900">
                   {t('sec_checklist', activeLanguage)}
                 </h2>
-                <span className="text-xs text-slate-500">Ordered, easy-to-follow steps for your home recovery</span>
+                <span className="text-sm text-slate-500">{t('sec_sub_checklist', activeLanguage)}</span>
               </div>
             </div>
           </div>
@@ -945,12 +1002,12 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
             ]).map((step, idx) => (
               <div
                 key={idx}
-                className="flex items-start gap-3.5 p-3.5 rounded-xl border border-slate-200 bg-slate-50/40 hover:bg-white transition-colors"
+                className="flex items-start gap-3.5 p-4 rounded-xl border border-slate-200 bg-slate-50/40 hover:bg-white transition-colors"
               >
-                <div className="w-6 h-6 rounded-full bg-teal-100 text-teal-800 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
+                <div className="w-7 h-7 rounded-full bg-teal-100 text-teal-800 flex items-center justify-center font-bold text-sm shrink-0 mt-0.5">
                   {idx + 1}
                 </div>
-                <p className="text-sm font-semibold text-slate-800 leading-snug">
+                <p className="text-[16px] sm:text-[17px] font-medium text-slate-800 leading-snug">
                   {step}
                 </p>
               </div>
@@ -961,9 +1018,9 @@ export const RecoveryGuidePage: React.FC<RecoveryGuidePageProps> = ({ onNavigate
         {/* Bottom Navigation / Help Banner */}
         <div className="bg-gradient-to-r from-teal-600 to-emerald-700 rounded-2xl p-6 text-white shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4">
           <div>
-            <h3 className="text-lg font-bold">Have questions about your instructions?</h3>
+            <h3 className="text-lg font-bold">{t('lbl_have_questions', activeLanguage)}</h3>
             <p className="text-xs sm:text-sm text-teal-100 mt-1 max-w-xl">
-              Use our verified document chatbot to ask anything about your diagnosis, medicines, or recovery.
+              {t('lbl_ask_chatbot_desc', activeLanguage)}
             </p>
           </div>
           <button

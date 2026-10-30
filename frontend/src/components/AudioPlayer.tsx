@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Volume2, VolumeX, Play, Pause, RotateCcw, FastForward } from 'lucide-react';
+import { Volume2, VolumeX, Play, Pause, Square, RotateCcw, FastForward } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { getSpeechVoice, getSpeechLangCode, cleanTextForSpeech } from '../utils/speech';
 
 interface AudioPlayerProps {
   textToRead: string;
@@ -37,21 +38,16 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ textToRead, sectionTit
 
     window.speechSynthesis.cancel();
 
-    const utterance = new SpeechSynthesisUtterance(textToRead);
+    const cleaned = cleanTextForSpeech(textToRead, language);
+    const utterance = new SpeechSynthesisUtterance(cleaned);
     utterance.rate = speed;
     utterance.pitch = 1.0;
+    utterance.lang = getSpeechLangCode(language);
 
-    // Map language
-    const langMap: Record<string, string> = {
-      en: 'en-IN',
-      hi: 'hi-IN',
-      te: 'te-IN',
-      ta: 'ta-IN',
-      mr: 'mr-IN',
-      bn: 'bn-IN',
-      kn: 'kn-IN',
-    };
-    utterance.lang = langMap[language] || 'en-IN';
+    const voice = getSpeechVoice(language);
+    if (voice) {
+      utterance.voice = voice;
+    }
 
     utterance.onend = () => {
       setIsPlaying(false);
@@ -80,6 +76,13 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ textToRead, sectionTit
     window.speechSynthesis.cancel();
     setIsPaused(false);
     handlePlay();
+  };
+
+  const handleStop = () => {
+    if (!supported) return;
+    window.speechSynthesis.cancel();
+    setIsPlaying(false);
+    setIsPaused(false);
   };
 
   const toggleSpeed = () => {
@@ -133,6 +136,17 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ textToRead, sectionTit
           >
             <Pause className="w-3.5 h-3.5 fill-white" />
             Pause
+          </button>
+        )}
+
+        {(isPlaying || isPaused) && (
+          <button
+            onClick={handleStop}
+            title="Stop audio playback immediately"
+            className="flex items-center gap-1 px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-all active:scale-95"
+          >
+            <Square className="w-3 h-3 fill-white" />
+            <span>Stop</span>
           </button>
         )}
 

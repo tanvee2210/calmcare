@@ -52,6 +52,7 @@ class EvaluationHarness:
                 patient_summary=f"Care plan for {extraction.patient_name or 'patient'}",
                 plain_diagnosis=extraction.primary_diagnosis,
                 medicines=extraction.medicines,
+                stop_medicines=extraction.stop_medicines,
                 warning_signs=extraction.warning_signs,
                 follow_ups=extraction.follow_ups,
                 instructions=extraction.instructions,

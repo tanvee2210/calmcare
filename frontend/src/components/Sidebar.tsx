@@ -99,7 +99,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'fridgesheet',
-      label: 'Fridge Sheet Print',
+      label: t('fridge_title', activeLanguage) || 'Fridge Sheet Print',
       icon: Printer,
     },
     {
@@ -109,7 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'diff',
-      label: 'Version Comparison',
+      label: t('nav_version_compare', activeLanguage) || 'Version Comparison',
       icon: GitCompare,
     },
   ];
@@ -177,23 +177,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     key={item.id}
                     onClick={() => handleItemClick(item.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs transition-all ${
+                    title={item.label}
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-all text-left ${
                       isActive
                         ? 'bg-emerald-500 text-white font-bold shadow-lg shadow-emerald-950/40 border border-emerald-400/40 scale-[1.01]'
-                        : 'text-emerald-100/80 hover:text-white hover:bg-white/10 font-semibold'
+                        : 'text-emerald-100/90 hover:text-white hover:bg-white/10 font-medium'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-3 min-w-0 pr-1">
                       <Icon
-                        className={`w-4 h-4 ${
+                        className={`w-4 h-4 shrink-0 ${
                           isActive ? 'text-white' : 'text-emerald-300'
                         }`}
                       />
-                      <span>{item.label}</span>
+                      <span className="truncate">{item.label}</span>
                     </div>
                     {item.badge && (
                       <span
-                        className={`text-[9px] px-1.5 py-0.5 rounded font-medium ${
+                        className={`text-[10px] px-2 py-0.5 rounded font-semibold shrink-0 ml-1.5 ${
                           isActive
                             ? 'bg-white/20 text-white'
                             : 'bg-emerald-900/60 text-emerald-200 border border-emerald-700/40'
@@ -212,7 +213,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div>
             <button
               onClick={() => setToolsOpen(!toolsOpen)}
-              className="w-full flex items-center justify-between px-3 pb-2 text-[10px] font-bold uppercase tracking-wider text-emerald-300/80 hover:text-emerald-200"
+              className="w-full flex items-center justify-between px-3 pb-2 text-[11px] font-bold uppercase tracking-wider text-emerald-300/80 hover:text-emerald-200"
             >
               <span>More Clinical Tools</span>
               <ChevronDown
@@ -231,21 +232,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <button
                       key={item.id}
                       onClick={() => handleItemClick(item.id)}
-                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-all ${
+                      title={item.label}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-all text-left ${
                         isActive
                           ? 'bg-emerald-500 text-white font-bold shadow-md shadow-emerald-950/40 border border-emerald-400/40'
-                          : 'text-emerald-100/80 hover:text-white hover:bg-white/10 font-semibold'
+                          : 'text-emerald-100/90 hover:text-white hover:bg-white/10 font-medium'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-3 min-w-0 pr-1">
                         <Icon
-                          className={`w-4 h-4 ${
+                          className={`w-4 h-4 shrink-0 ${
                             isActive ? 'text-white' : 'text-emerald-300'
                           }`}
                         />
-                        <span>{item.label}</span>
+                        <span className="truncate">{item.label}</span>
                       </div>
-                      <ChevronRight className="w-3 h-3 text-emerald-300/60" />
+                      <ChevronRight className="w-3.5 h-3.5 text-emerald-300/60 shrink-0 ml-1" />
                     </button>
                   );
                 })}
@@ -255,19 +257,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {/* System & Settings */}
           <div>
-            <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-wider text-emerald-300/80">
+            <div className="px-3 pb-2 text-[11px] font-bold uppercase tracking-wider text-emerald-300/80">
               Preferences
             </div>
             <button
               onClick={() => handleItemClick('settings')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all ${
+              title="Settings & Privacy"
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all text-left ${
                 currentTab === 'settings'
                   ? 'bg-emerald-500 text-white font-bold shadow-md shadow-emerald-950/40 border border-emerald-400/40'
-                  : 'text-emerald-100/80 hover:text-white hover:bg-white/10'
+                  : 'text-emerald-100/90 hover:text-white hover:bg-white/10'
               }`}
             >
-              <Settings className="w-4 h-4 text-emerald-300" />
-              <span>Settings & Privacy</span>
+              <Settings className="w-4 h-4 text-emerald-300 shrink-0" />
+              <span className="truncate">Settings & Privacy</span>
             </button>
           </div>
         </div>

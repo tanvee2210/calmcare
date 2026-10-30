@@ -100,6 +100,7 @@ async def upload_document(
         hospital_course=extraction.hospital_course,
         checklist=extraction.checklist,
         medicines=extraction.medicines,
+        stop_medicines=extraction.stop_medicines,
         warning_signs=extraction.warning_signs,
         follow_ups=extraction.follow_ups,
         instructions=extraction.instructions,
@@ -160,7 +161,7 @@ def list_documents(current_user: UserResponse = Depends(get_current_user)):
     return [dict(r) for r in rows]
 
 @router.get("/{doc_id}")
-def get_document(doc_id: str, current_user: UserResponse = Depends(get_current_user)):
+def get_document(doc_id: str, lang: Optional[str] = None, current_user: UserResponse = Depends(get_current_user)):
     conn = get_db_connection()
     row = conn.execute(
         "SELECT * FROM documents WHERE id = ? AND user_id = ?",
@@ -171,13 +172,39 @@ def get_document(doc_id: str, current_user: UserResponse = Depends(get_current_u
         conn.close()
         raise HTTPException(status_code=404, detail="Document not found or access denied.")
 
-    plan_row = conn.execute(
-        "SELECT id, plan_data_json FROM care_plans WHERE document_id = ? ORDER BY version DESC LIMIT 1",
-        (doc_id,)
-    ).fetchone()
+    target_lang = lang or "en"
+
+    if target_lang != "en":
+        plan_row = conn.execute(
+            "SELECT id, plan_data_json, language FROM care_plans WHERE document_id = ? AND language = ? ORDER BY version DESC LIMIT 1",
+            (doc_id, target_lang)
+        ).fetchone()
+    else:
+        plan_row = conn.execute(
+            "SELECT id, plan_data_json, language FROM care_plans WHERE document_id = ? AND (language = 'en' OR id NOT LIKE '%-%') ORDER BY version DESC LIMIT 1",
+            (doc_id,)
+        ).fetchone()
+
+    if not plan_row:
+        plan_row = conn.execute(
+            "SELECT id, plan_data_json, language FROM care_plans WHERE document_id = ? ORDER BY version DESC LIMIT 1",
+            (doc_id,)
+        ).fetchone()
+
     conn.close()
 
     plan_data = json.loads(plan_row["plan_data_json"]) if plan_row else None
+
+    # If non-English language requested and current plan is in another language, translate
+    if target_lang != "en" and plan_data:
+        from app.services.translation_service import translation_service
+        try:
+            care_plan_obj = CarePlan(**plan_data)
+            if care_plan_obj.language != target_lang:
+                translated = translation_service.translate_care_plan(care_plan_obj, target_lang)
+                plan_data = translated.model_dump()
+        except Exception as e:
+            pass
 
     return {
         "document": dict(row),

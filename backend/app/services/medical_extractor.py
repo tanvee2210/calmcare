@@ -1,5 +1,7 @@
 import re
 import uuid
+import sys
+from pathlib import Path
 from typing import Dict, Any, List, Optional
 from app.models.schemas import (
     StructuredExtraction, MedicineItem, WarningSignItem,
@@ -7,18 +9,32 @@ from app.models.schemas import (
 )
 from app.services.glossary_service import glossary_service
 
+# Integrate deterministic H2 pipeline
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+PIPELINE_SRC = PROJECT_ROOT.parent / "FULL_CODE" / "pipeline" / "src"
+if str(PIPELINE_SRC) not in sys.path and PIPELINE_SRC.exists():
+    sys.path.insert(0, str(PIPELINE_SRC))
+
+try:
+    from h2_pipeline.pipeline import H2Pipeline
+    DRUG_REF_PATH = PROJECT_ROOT.parent / "H2_Discharge_Summary_to_Care_Plan" / "data" / "drug_reference.csv"
+    h2_engine = H2Pipeline(DRUG_REF_PATH) if DRUG_REF_PATH.exists() else None
+except Exception as _e:
+    h2_engine = None
+
 class MedicalExtractor:
     def __init__(self):
-        pass
+        self.h2_pipeline = h2_engine
 
     def extract_structured_facts(self, raw_text: str, document_id: str = "") -> StructuredExtraction:
         """
         Deterministic, safety-first clinical fact extraction from raw discharge summary text.
         Preserves exact numbers, units, frequencies, durations, and source citations.
+        Powered by canonical H2 benchmark engine.
         """
         # 1. Demographics & Dates
-        patient_name = self._extract_regex(raw_text, r'(?:PATIENT(?: NAME)?|NAME)\s*[:\-]\s*([A-Za-z\s\.]+)(?:\||\n|AGE|\r)')
-        age_str = self._extract_regex(raw_text, r'AGE\s*[:\-]\s*(\d{1,3})')
+        patient_name = self._extract_regex(raw_text, r'(?:PATIENT(?: NAME)?|NAME)\s*[:\-]?\s*([A-Za-z\s\.]+)(?:\||\n|AGE|\r)')
+        age_str = self._extract_regex(raw_text, r'AGE\s*[:\-]?\s*(\d{1,3})')
         age = int(age_str) if age_str else None
         
         gender = None
@@ -27,15 +43,16 @@ class MedicalExtractor:
         elif re.search(r'\b(?:FEMALE|F\b)', raw_text, re.IGNORECASE):
             gender = "Female"
 
-        admission_date = self._extract_regex(raw_text, r'(?:ADMISSION|ADMITTED)\s*[:\-]\s*([0-9]{1,2}[\/\-\.][0-9]{1,2}[\/\-\.][0-9]{2,4})')
-        discharge_date = self._extract_regex(raw_text, r'(?:DISCHARGE|DISCHARGED)\s*[:\-]\s*([0-9]{1,2}[\/\-\.][0-9]{1,2}[\/\-\.][0-9]{2,4})')
+        admission_date = self._extract_regex(raw_text, r'(?:Admission\s+date|Date\s+of\s*\n?\s*Admission|DOA|ADMISSION|ADMITTED)\s*[:\-]?\s*([0-9]{1,2}[\/\-\.][0-9]{1,2}[\/\-\.][0-9]{2,4}|[0-9]{1,2}\s+[A-Za-z]{3,9}\s+[0-9]{4})')
+        discharge_date = self._extract_regex(raw_text, r'(?:Discharge\s+date|Date\s+of\s*\n?\s*Discharge|DOD|DISCHARGE|DISCHARGED)\s*[:\-]?\s*([0-9]{1,2}[\/\-\.][0-9]{1,2}[\/\-\.][0-9]{2,4}|[0-9]{1,2}\s+[A-Za-z]{3,9}\s+[0-9]{4})')
 
         # 2. Diagnosis & Condition Category
         diagnosis = self._extract_diagnosis(raw_text)
         condition_category = self._classify_condition(diagnosis + " " + raw_text)
 
-        # 3. Medications Extraction (handles single or multi-section documents)
+        # 3. Medications & Stop Meds via Canonical H2 Engine
         medicines = self._extract_medications(raw_text)
+        stop_medicines = self._extract_stop_medicines(raw_text)
 
         # 4. Warning Signs Extraction
         warning_signs = self._extract_warning_signs(raw_text)
@@ -75,6 +92,34 @@ class MedicalExtractor:
             hospital_course=hospital_course,
             checklist=checklist,
             medicines=medicines,
+            stop_medicines=stop_medicines,
+            warning_signs=warning_signs,
+            follow_ups=follow_ups,
+            instructions=instructions,
+            unreadable_spans=unreadable_spans,
+            detected_conflicts=detected_conflicts,
+            raw_text=raw_text,
+            overall_ocr_confidence=ocr_confidence
+        )
+        if unreadable_spans:
+            ocr_confidence = 0.65
+        if detected_conflicts:
+            ocr_confidence = min(ocr_confidence, 0.70)
+
+        return StructuredExtraction(
+            document_id=document_id or str(uuid.uuid4()),
+            patient_name=patient_name.strip() if patient_name else None,
+            age=age,
+            gender=gender,
+            admission_date=admission_date,
+            discharge_date=discharge_date,
+            primary_diagnosis=diagnosis or "Clinical condition documented in discharge summary",
+            condition_category=condition_category,
+            admission_reason=admission_reason,
+            hospital_course=hospital_course,
+            checklist=checklist,
+            medicines=medicines,
+            stop_medicines=stop_medicines,
             warning_signs=warning_signs,
             follow_ups=follow_ups,
             instructions=instructions,
@@ -91,10 +136,11 @@ class MedicalExtractor:
         return None
 
     def _extract_diagnosis(self, text: str) -> str:
-        diag_match = re.search(r'DIAGNOSIS\s*[:\-]\s*(.*?)(?=\n[A-Z\s]{4,}[:\-]|\Z)', text, re.DOTALL | re.IGNORECASE)
+        diag_match = re.search(r'(?:FINAL\s+)?DIAGNOSIS\s*[:\-]?\s*(.*?)(?=\n[A-Z\s]{4,}[:\-]|\n\d{1,2}\.|\Z)', text, re.DOTALL | re.IGNORECASE)
         if diag_match:
-            first_part = diag_match.group(1).strip().splitlines()[0]
-            return first_part.strip()
+            first_lines = [l.strip() for l in diag_match.group(1).strip().splitlines() if l.strip()]
+            if first_lines:
+                return " ".join(first_lines[:2]).strip()
         return "Not explicitly titled in summary"
 
     def _classify_condition(self, text: str) -> str:
@@ -155,126 +201,448 @@ class MedicalExtractor:
         return steps
 
     def _extract_medications(self, raw_text: str) -> List[MedicineItem]:
-        medications: List[MedicineItem] = []
-        
-        # Stop headers for medication parsing
-        stop_headers = [
-            "WOUND CARE", "DIET & ACTIVITY", "DIET & LIFESTYLE", "DIET",
-            "WARNING SIGNS", "FOLLOW-UP", "FOLLOW UP", "POST-PARTUM",
-            "RESPIRATORY CARE", "LIFESTYLE", "EMERGENCY", "DISCHARGE SUMMARY"
+        """
+        Deterministic, structured discharge medicine extraction.
+        Groups multi-line prescription entries into singular structured MedicineItem records.
+        Strictly rejects standalone numbers, units, frequency phrases, instructions, and explanatory prose.
+        Eliminates duplicate records and prevents hallucinated placeholders.
+        """
+        stop_medicines_list = self._extract_stop_medicines(raw_text)
+        stop_clean_set = {re.sub(r"[^a-z0-9]", "", s.lower()) for s in stop_medicines_list}
+
+        # 1. Collect candidate multi-line prescription blocks
+        blocks = self._extract_medicine_blocks(raw_text)
+
+        # 2. Parse each block into a structured MedicineItem
+        raw_meds: List[MedicineItem] = []
+        for idx, block in enumerate(blocks, 1):
+            med_item = self._parse_single_medicine_block(block, idx)
+            if med_item:
+                # Exclude if in STOP medicines list
+                norm_name = re.sub(r"[^a-z0-9]", "", med_item.name.lower())
+                norm_generic = re.sub(r"[^a-z0-9]", "", (med_item.generic_name or "").lower())
+                norm_brand = re.sub(r"[^a-z0-9]", "", (med_item.brand_name or "").lower())
+                is_stopped = False
+                for s in stop_medicines_list:
+                    s_clean = re.sub(r"[^a-z0-9]", "", s.lower())
+                    if s_clean and (s_clean in norm_name or norm_name in s_clean or s_clean in norm_generic or s_clean in norm_brand):
+                        is_stopped = True
+                        break
+                if is_stopped:
+                    continue
+                raw_meds.append(med_item)
+
+        # 3. Deduplicate and reconcile entries
+        final_meds = self._deduplicate_and_reconcile_medicines(raw_meds)
+        return final_meds
+
+    def _extract_medicine_blocks(self, raw_text: str) -> List[List[str]]:
+        lines = raw_text.splitlines()
+        blocks: List[List[str]] = []
+        current_block: List[str] = []
+        in_section = False
+
+        stop_section_headers = [
+            "DIET & LIFESTYLE", "DIET & ACTIVITY", "DIET & DISCHARGE ADVICE", "DIET",
+            "WARNING SIGNS", "DANGER SIGNS", "WHEN TO SEEK MEDICAL HELP", "COME BACK TO THE HOSPITAL",
+            "FOLLOW-UP", "FOLLOW UP", "REVIEW", "NEXT VISIT", "ADVICE ON DISCHARGE",
+            "GENERAL ADVICE", "PLEASE STOP", "MEDICINES TO BE STOPPED", "STOP MEDICINES",
+            "REASON FOR ADMISSION", "HOSPITAL COURSE", "COURSE IN HOSPITAL", "OPERATIVE NOTES",
+            "INVESTIGATIONS", "DISCHARGE ACKNOWLEDGEMENT", "PREPARED BY"
         ]
 
-        lines = raw_text.splitlines()
-        in_med_section = False
+        dose_qty_pat = re.compile(r'^\d+(?:\.\d+)?\s*(?:tablets?|tabs?|capsules?|caps?|units?|u|puffs?|drops?|sachets?|mg|mcg|ml)\b', re.I)
+        prefix_pat = re.compile(r'^(?:Tab(?:let)?|Cap(?:sule)?|Inj(?:ection)?|Syp(?:rup)?|Inhaler|Respule|Drops|Oint(?:ment)?|Susp(?:ension)?)\.?\s+([A-Za-z0-9])', re.I)
 
+        non_med_starts = [
+            'inject', 'take', 'apply', 'use', 'prepare', 'units before', 'units after',
+            'twice daily', 'once daily', 'three times daily', 'four times daily', 'daily',
+            'at bedtime', 'before breakfast', 'after breakfast', 'before dinner', 'after dinner',
+            'with meals', 'with breakfast', 'with dinner', 'duration', 'ongoing', 'lifelong',
+            'continue for', 'yourself', 'inspect feet', 'avoid', 'drink', 'check blood',
+            'review', 'follow-up', 'warning', 'diet', 'lifestyle', 'seek', 'emergency',
+            'no.', 'medication', 'dose and route', 'frequency', 'instructions', 'page', 'draft', 'please stop',
+            'example dose', 'route / frequency', 'duration / instructions', 'medication safety note',
+            'continue previous', 'as stated', 'extreme drowsiness', 'frequent small sips', 'up to 2 days',
+            'as needed until', 'do not exceed', 'or combine with'
+        ]
+
+        known_drugs = [
+            'metformin', 'glycomet', 'glimepiride', 'amaryl', 'teneligliptin', 'vildagliptin',
+            'sitagliptin', 'dapagliflozin', 'empagliflozin', 'human mixtard', 'mixtard', 'insulin',
+            'insulin premix', 'lantus', 'novomix', 'humalog', 'gabapentin', 'gabapin', 'pregabalin',
+            'pregeb', 'paracetamol', 'dolo', 'crocin', 'combiflam', 'ibuprofen', 'tramadol', 'ultracet',
+            'ondansetron', 'emset', 'pantoprazole', 'pan', 'rabeprazole', 'razo', 'omeprazole',
+            'esomeprazole', 'atorvastatin', 'atorva', 'rosuvastatin', 'rosuvas', 'amlodipine', 'amlong',
+            'telmisartan', 'telma', 'losartan', 'olmesartan', 'aspirin', 'ecosprin', 'clopidogrel',
+            'clopilet', 'ticagrelor', 'brilinta', 'prasugrel', 'amoxicillin', 'augmentin', 'azithromycin',
+            'cefixime', 'cefuroxime', 'ceftriaxone', 'ciprofloxacin', 'levofloxacin', 'levothyroxine',
+            'thyronorm', 'eltroxin', 'salbutamol', 'asthalin', 'budesonide', 'budecort', 'formoterol',
+            'foracort', 'montelukast', 'montek-lc', 'iron and folic acid', 'autrin', 'calcium', 'shelcal',
+            'oral rehydration salts', 'ors', 'vitamin d3', 'calcirol', 'neurobion'
+        ]
+
+        def is_med_header(l: str) -> bool:
+            s = l.strip().upper()
+            s = re.sub(r'^\d{1,2}[\.\)]\s*', '', s).strip()
+            return any(s == h or s.startswith(h + ':') or s.startswith(h + ' -') or s.startswith(h + ' (') for h in [
+                'DISCHARGE MEDICATIONS', 'MEDICATIONS AT DISCHARGE', 'TREATMENT ADVISED ON DISCHARGE',
+                'RX ON DISCHARGE', 'MEDICATIONS', 'DISCHARGE PRESCRIPTION', 'MEDICINES PRESCRIBED'
+            ])
+
+        def is_new_entry(l: str, prev_line: str) -> bool:
+            s = l.strip()
+            if not s or len(s) < 3: return False
+            if dose_qty_pat.match(s): return False
+
+            # If previous line ended with a connective/preposition, this is a continuation
+            if prev_line:
+                prev_last = prev_line.strip().split()[-1].lower() if prev_line.strip().split() else ""
+                if prev_last in ('other', 'with', 'and', 'or', 'in', 'for', 'of', 'to', 'until'):
+                    return False
+
+            s_clean = re.sub(r'^(?:\d{1,2}[\.\)]|[-*•])\s*', '', s).strip()
+            if not s_clean: return False
+            if dose_qty_pat.match(s_clean): return False
+
+            s_lower = s_clean.lower()
+            if any(s_lower.startswith(w) for w in non_med_starts): return False
+            if 'containing products' in s_lower or 'medication safety' in s_lower: return False
+
+            if prefix_pat.match(s_clean):
+                after_prefix = prefix_pat.sub(r'\1', s_clean).lower()
+                if not any(after_prefix.startswith(w) for w in non_med_starts):
+                    return True
+
+            if any(s_lower.startswith(d) for d in known_drugs): return True
+
+            first_word = re.split(r'[\s(\d]', s_clean)[0].lower()
+            if len(first_word) >= 4 and any(first_word in d for d in known_drugs): return True
+            return False
+
+        prev_raw = ""
+        in_stop_section = False
         for line in lines:
-            line_str = line.strip()
-            if not line_str:
+            raw = line.strip()
+            if not raw: continue
+
+            if is_med_header(raw):
+                in_section = True
+                in_stop_section = False
+                if current_block:
+                    blocks.append(current_block)
+                    current_block = []
+                prev_raw = raw
                 continue
 
-            # Check if entering medication section or prescription header
-            if re.search(r'(?:MEDICATIONS?|PRESCRIPTION|ORDERS?|RX)\s*[:\-]?', line_str, re.IGNORECASE):
-                in_med_section = True
+            clean_head = re.sub(r'^\d{1,2}[\.\)]\s*', '', raw).strip().upper()
+            if any(clean_head.startswith(h) for h in ["PLEASE STOP", "MEDICINES TO BE STOPPED", "STOP MEDICINES", "STOPPED MEDICINES", "DRUGS TO BE STOPPED"]):
+                in_section = False
+                in_stop_section = True
+                if current_block:
+                    blocks.append(current_block)
+                    current_block = []
+                prev_raw = raw
                 continue
 
-            # Check if hit any stop header
-            if in_med_section:
-                if any(line_str.upper().startswith(h) for h in stop_headers):
-                    # Check if another medication section starts later
-                    in_med_section = False
-                    continue
-
-            # Parse line if in med section OR if line directly matches prescription pattern
-            is_med_pattern = bool(re.match(r'^(?:\d+[\.\)]|[\*\-])?\s*(?:Tab|Cap|Inj|Syp|Inhaler|Respule|Drops)\.?\s+[A-Za-z0-9]', line_str, re.IGNORECASE))
-            if not in_med_section and not is_med_pattern:
+            if any(clean_head.startswith(h) for h in stop_section_headers):
+                in_section = False
+                if current_block:
+                    blocks.append(current_block)
+                    current_block = []
+                prev_raw = raw
                 continue
 
-            # Filter out non-medication prose or headings
-            if any(line_str.upper().startswith(h) for h in stop_headers):
-                continue
-            if len(line_str) < 5 or line_str.endswith(":") or "DISCHARGE SUMMARY" in line_str.upper():
+            if in_stop_section:
+                prev_raw = raw
                 continue
 
-            # Extract dose and unit
-            dose_match = re.search(r'(\d+(?:\.\d+)?)\s*(mg|mcg|g|ml|units?|puffs?|tablets?|drops?)', line_str, re.IGNORECASE)
-            dose = dose_match.group(1) if dose_match else "1"
-            unit = dose_match.group(2) if dose_match else "tablet"
+            # Standalone index like '1', '2'
+            if re.match(r'^\d{1,2}[.)]?$', raw):
+                prev_raw = raw
+                continue
 
-            # Clean name
-            cleaned_name = re.sub(r'^(?:\d+[\.\)]|[\*\-])?\s*(?:Tab|Cap|Inj|Syp|Inhaler)?\.?\s*', '', line_str, flags=re.IGNORECASE)
-            name_part = cleaned_name.split('-')[0].split(',')[0].strip()
-            name_part = re.sub(r'\s*\d+(?:\.\d+)?\s*(?:mg|mcg|ml|units?|puffs?).*', '', name_part, flags=re.IGNORECASE).strip()
-            if not name_part:
-                name_part = line_str.split()[0]
+            if 'Medication safety note' in raw or 'Note: The entries above' in raw:
+                if current_block:
+                    blocks.append(current_block)
+                    current_block = []
+                prev_raw = raw
+                continue
 
-            # Frequency
-            frequency = "As directed in summary"
-            for abbr, exp in [
-                ("OD", "Once daily"),
-                ("BD", "Twice daily"),
-                ("BID", "Twice daily"),
-                ("TDS", "Three times daily"),
-                ("TID", "Three times daily"),
-                ("QDS", "Four times daily"),
-                ("QID", "Four times daily"),
-                ("SOS", "SOS / As needed"),
-                ("PRN", "As needed"),
-                ("HS", "Once daily at bedtime")
-            ]:
-                if re.search(rf'\b{abbr}\b', line_str, re.IGNORECASE):
-                    frequency = exp
-                    break
+            if is_new_entry(raw, prev_raw):
+                in_section = True
+                if current_block:
+                    blocks.append(current_block)
+                current_block = [raw]
+            elif current_block and in_section:
+                current_block.append(raw)
 
-            # Timing instruction
-            timing = None
-            if re.search(r'\b(?:before breakfast|bbf)\b', line_str, re.IGNORECASE):
-                timing = "Before breakfast (on empty stomach)"
-            elif re.search(r'\b(?:after lunch|after dinner|after meals|after food|pc)\b', line_str, re.IGNORECASE):
-                timing = "After food"
-            elif re.search(r'\b(?:before meals|ac)\b', line_str, re.IGNORECASE):
-                timing = "Before food"
-            elif re.search(r'\b(?:bedtime|hs|at night)\b', line_str, re.IGNORECASE):
-                timing = "At bedtime"
-            elif "with meals" in line_str.lower():
-                timing = "With meals"
-            elif "sublingual" in line_str.lower() or "sl" in line_str.lower():
-                timing = "Place under the tongue"
+            prev_raw = raw
 
-            # Duration
-            duration = "As documented"
-            dur_match = re.search(r'(?:Duration\s*[:\-]\s*|for\s+)(\d+\s*(?:days?|weeks?|months?|years?)|Ongoing|Lifelong)', line_str, re.IGNORECASE)
-            if dur_match:
-                duration = dur_match.group(1).strip()
+        if current_block:
+            blocks.append(current_block)
 
-            # Uncertainty check
-            is_unclear = "?" in line_str or "[blurry" in line_str.lower()
-            confidence = 0.5 if is_unclear else 1.0
+        return blocks
 
-            # Drug reference lookup for plain purpose and food instruction
-            drug_ref = glossary_service.match_drug_reference(name_part) or glossary_service.match_drug_reference(line_str)
-            plain_purpose = drug_ref.get("plain_purpose") if drug_ref else None
-            food_instruction = drug_ref.get("food_instruction") if drug_ref else None
+    def _parse_single_medicine_block(self, block_lines: List[str], block_idx: int) -> Optional[MedicineItem]:
+        if not block_lines:
+            return None
 
-            med_item = MedicineItem(
-                id=f"med-{len(medications)+1}",
-                name=name_part,
-                source_name=line_str,
-                dose=dose,
-                unit=unit,
-                frequency=frequency,
-                timing=timing,
-                duration=duration,
-                plain_purpose=plain_purpose,
-                food_instruction=food_instruction,
-                source_passage=line_str,
-                confidence=confidence,
-                review_status="flagged" if is_unclear else "extracted",
-                is_critical_flag=is_unclear,
-                flag_reason="OCR uncertainty detected on dose or name" if is_unclear else None
-            )
-            medications.append(med_item)
+        raw_first_line = block_lines[0].strip()
+        full_text = " ".join(l.strip() for l in block_lines)
 
-        return medications
+        # 1. Clean Display Name & Prefix
+        clean_name = raw_first_line.lstrip('0123456789.-*)#•[] ').strip()
+        clean_name = re.sub(r'^(?:Tab(?:let)?|Cap(?:sule)?|Inj(?:ection)?|Syp(?:rup)?|Inhaler|Respule|Drops|Oint(?:ment)?|Susp(?:ension)?)\.?\s+', '', clean_name, flags=re.I).strip()
+        name_only = re.sub(r'\s*\d+(?:\.\d+)?\s*(?:mg|mcg|ml|units?|puffs?|tablets?|tabs?|caps?|capsules?).*', '', clean_name, flags=re.I).strip()
+        if not name_only:
+            name_only = clean_name
+
+        # 2. Extract Brand Name vs Generic Name
+        brand_name = None
+        generic_name = None
+        m_paren = re.search(r'([A-Za-z0-9\s\-]+?)\s*\(([A-Za-z0-9\s\-\/\+]+)\)', clean_name)
+        if m_paren:
+            first_p = m_paren.group(1).strip()
+            inside_p = m_paren.group(2).strip()
+            if inside_p in ('30/70', '50/50'):
+                brand_name = clean_name
+                generic_name = "insulin premix 30/70"
+            else:
+                brand_name = first_p
+                generic_name = inside_p
+        elif 'mixtard' in clean_name.lower():
+            brand_name = clean_name
+            generic_name = "insulin premix 30/70"
+        else:
+            brand_name = clean_name
+            generic_name = clean_name
+
+        # 3. Strength
+        strength = None
+        m_str = re.search(r'\b(\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|IU|u))\b|\b(30\/70|50\/50)\b', full_text, re.I)
+        if m_str:
+            strength = m_str.group(1) or m_str.group(2)
+
+        # 4. Prescribed Dose
+        prescribed_dose = None
+        # Insulin split dose check: e.g. 16 units before breakfast and 10 units before dinner
+        m_split = re.search(r'(\d{1,2}\s*(?:units?|u|IU)[^;,\.\n]*(?:before breakfast|in morning)[^;,\.\n]*(?:and|;)\s*\d{1,2}\s*(?:units?|u|IU)[^;,\.\n]*(?:before dinner|at night))', full_text, re.I)
+        if m_split:
+            prescribed_dose = m_split.group(1).strip()
+        else:
+            m_split2 = re.search(r'(\d{1,2}\s*(?:units?|u|IU)\s*(?:SC)?\s*before breakfast[;,]?\s*\d{1,2}\s*(?:units?|u|IU)\s*(?:SC)?\s*before dinner)', full_text, re.I)
+            if m_split2:
+                prescribed_dose = m_split2.group(1).strip()
+            else:
+                m_dose = re.search(r'\b(\d+(?:\.\d+)?\s*(?:tablets?|tabs?|capsules?|caps?|puffs?|drops?|sachets?|units?|u|ml))\b', full_text, re.I)
+                if m_dose:
+                    prescribed_dose = m_dose.group(1).strip()
+                elif re.search(r'\b(?:1/2|½|half)\s*(?:tablet|tab|pill)\b', full_text, re.I):
+                    prescribed_dose = "½ tablet"
+                elif strength:
+                    prescribed_dose = strength
+
+        # 5. Route
+        route = "Oral"
+        if re.search(r'\b(?:SC|subcutaneous|under the skin)\b', full_text, re.I) or 'inj' in raw_first_line.lower() or 'mixtard' in clean_name.lower():
+            route = "Subcutaneous (SC)"
+        elif re.search(r'\b(?:IV|intravenous)\b', full_text, re.I):
+            route = "Intravenous (IV)"
+        elif re.search(r'\b(?:inhaler|respule|inhalation)\b', full_text, re.I):
+            route = "Inhalation"
+        elif re.search(r'\b(?:topical|ointment|cream)\b', full_text, re.I):
+            route = "Topical"
+
+        # 6. Frequency
+        frequency = None
+        m_interval_sos = re.search(r'\bevery\s+(\d+(?:[\–\-]\d+)?)\s*hours.*?(?:only if needed|if needed|sos|as needed)\b', full_text, re.I)
+        m_interval = re.search(r'\bevery\s+(\d+(?:[\–\-]\d+)?)\s*hours\b', full_text, re.I)
+
+        if m_interval_sos:
+            frequency = f"Every {m_interval_sos.group(1)} hours SOS (as needed)"
+        elif m_interval:
+            frequency = f"Every {m_interval.group(1)} hours"
+        elif re.search(r'\b(?:twice daily|two times a day|bid|bd|1-0-1)\b', full_text, re.I):
+            frequency = "Twice daily (BD)"
+        elif re.search(r'\b(?:once daily at bedtime|at bedtime|bedtime \(hs\)|hs|0-0-1)\b', full_text, re.I):
+            frequency = "Once daily at bedtime (HS)"
+        elif re.search(r'\b(?:once daily|once a day|od|daily|1-0-0)\b', full_text, re.I):
+            frequency = "Once daily (OD)"
+        elif re.search(r'\b(?:three times daily|tid|tds|1-1-1)\b', full_text, re.I):
+            frequency = "Three times daily (TDS)"
+        elif re.search(r'\b(?:four times daily|qid|qds)\b', full_text, re.I):
+            frequency = "Four times daily (QID)"
+        elif re.search(r'\b(?:sos|as needed|prn)\b', full_text, re.I):
+            frequency = "SOS / As needed"
+
+        if 'mixtard' in clean_name.lower() or 'insulin' in clean_name.lower():
+            if 'before breakfast' in full_text.lower() and 'before dinner' in full_text.lower():
+                frequency = "Twice daily (before breakfast & dinner)"
+
+        # 7. Timing
+        timing = None
+        if 'before breakfast' in full_text.lower() and 'before dinner' in full_text.lower():
+            timing = "Before breakfast and before dinner"
+        elif re.search(r'\b(?:with meals|with breakfast and dinner|with food)\b', full_text, re.I):
+            timing = "With meals"
+        elif re.search(r'\b(?:at bedtime|before sleep|hs)\b', full_text, re.I):
+            timing = "At bedtime"
+        elif re.search(r'\b(?:before meals?|before food|empty stomach)\b', full_text, re.I):
+            timing = "Before food"
+        elif re.search(r'\b(?:after meals?|after food|after breakfast|after lunch|after dinner)\b', full_text, re.I):
+            timing = "After food"
+
+        # 8. Duration
+        duration = None
+        if re.search(r'\b(?:duration not stated)\b', full_text, re.I):
+            duration = "Not specified in discharge summary"
+        elif re.search(r'\b(?:ongoing)\b', full_text, re.I):
+            duration = "Ongoing"
+        elif re.search(r'\b(?:lifelong|life long)\b', full_text, re.I):
+            duration = "Lifelong"
+        elif re.search(r'\b(?:till next review|until next visit|till review)\b', full_text, re.I):
+            duration = "Until next visit"
+        else:
+            m_dur = re.search(r'\b(?:for\s+|continue for\s+)?(\d+\s*(?:days?|weeks?|months?|years?))\b', full_text, re.I)
+            if m_dur:
+                duration = m_dur.group(1).strip()
+
+        # 9. Plain Purpose & Food Instruction from verified drug reference
+        purpose = None
+        low = full_text.lower()
+        if 'mixtard' in low or 'insulin' in low:
+            purpose = "Premixed insulin that helps control blood sugar levels before morning and evening meals."
+        elif 'metformin' in low or 'glycomet' in low:
+            purpose = "Controls blood sugar by improving insulin sensitivity and reducing liver glucose production."
+        elif 'gabapentin' in low or 'gabapin' in low:
+            purpose = "Calms nerve sensitivity to manage diabetic nerve pain and neuropathic symptoms."
+        elif 'paracetamol' in low:
+            purpose = "Relieves mild to moderate pain and reduces fever."
+        elif 'ondansetron' in low:
+            purpose = "Prevents and treats nausea and vomiting."
+        elif 'atorvastatin' in low:
+            purpose = "Lowers cholesterol and protects heart blood vessels."
+        elif 'pantoprazole' in low or 'pan ' in low:
+            purpose = "Reduces stomach acid to prevent heartburn and protect the stomach lining."
+        else:
+            drug_ref = glossary_service.match_drug_reference(clean_name)
+            if drug_ref:
+                purpose = drug_ref.get("plain_purpose")
+
+        food_instruction = None
+        if route == "Subcutaneous (SC)":
+            food_instruction = "Inject under the skin 30 minutes before meals as directed."
+        elif timing == "With meals":
+            food_instruction = "Take with food to minimize stomach discomfort."
+        elif timing == "Before food":
+            food_instruction = "Take on an empty stomach with plain water."
+        elif timing == "After food":
+            food_instruction = "Take after your meal."
+
+        # 10. Review Flagging (Safety requirement: never use placeholder defaults)
+        missing_critical = (prescribed_dose is None) or (frequency is None)
+        requires_review = missing_critical
+        review_status = "flagged" if requires_review else "extracted"
+        flag_reason = "Prescribed dose or frequency not explicitly stated in summary" if requires_review else None
+
+        # Dose / Unit fallback for existing legacy consumers
+        dose_val = prescribed_dose or (strength if strength else "Not specified")
+        unit_val = ""
+        m_du = re.search(r'(\d+(?:\.\d+)?)\s*([A-Za-z]+)', dose_val)
+        if m_du:
+            dose_val, unit_val = m_du.group(1), m_du.group(2)
+
+        return MedicineItem(
+            id=f"med-{block_idx}",
+            name=name_only,
+            source_name=raw_first_line,
+            dose=dose_val,
+            unit=unit_val,
+            frequency=frequency or "Not specified in discharge summary",
+            timing=timing,
+            route=route,
+            duration=duration or "Not specified in discharge summary",
+            plain_purpose=purpose,
+            food_instruction=food_instruction,
+            source_passage=full_text,
+            page_number=1,
+            confidence=0.85 if requires_review else 1.0,
+            review_status=review_status,
+            is_critical_flag=requires_review,
+            flag_reason=flag_reason,
+            brand_name=brand_name,
+            generic_name=generic_name,
+            strength=strength,
+            prescribed_dose=prescribed_dose or "Not specified in discharge summary",
+            instructions=full_text,
+            requires_review=requires_review
+        )
+
+    def _deduplicate_and_reconcile_medicines(self, medicines: List[MedicineItem]) -> List[MedicineItem]:
+        """
+        Deduplicates multiple references to the same medicine (e.g. prescription list + timetable note).
+        Reconciles complementary details and flags genuine clinical contradictions.
+        """
+        deduped: List[MedicineItem] = []
+        seen_keys: Dict[str, MedicineItem] = {}
+
+        for med in medicines:
+            # Identity key based on normalized generic or brand name
+            key = re.sub(r"[^a-z0-9]", "", (med.generic_name or med.brand_name or med.name).lower())
+            if not key:
+                key = re.sub(r"[^a-z0-9]", "", med.name.lower())
+
+            if key not in seen_keys:
+                seen_keys[key] = med
+                deduped.append(med)
+            else:
+                existing = seen_keys[key]
+                # Check for contradiction in dose
+                if (existing.prescribed_dose != "Not specified in discharge summary" and
+                    med.prescribed_dose != "Not specified in discharge summary" and
+                    existing.prescribed_dose != med.prescribed_dose):
+                    existing.requires_review = True
+                    existing.is_critical_flag = True
+                    existing.flag_reason = f"Discrepancy noted between source passages ({existing.prescribed_dose} vs {med.prescribed_dose})"
+                
+                # Reconcile instructions and details
+                if existing.prescribed_dose == "Not specified in discharge summary" and med.prescribed_dose != "Not specified in discharge summary":
+                    existing.prescribed_dose = med.prescribed_dose
+                    existing.dose = med.dose
+                    existing.unit = med.unit
+                if existing.frequency == "Not specified in discharge summary" and med.frequency != "Not specified in discharge summary":
+                    existing.frequency = med.frequency
+                if not existing.timing and med.timing:
+                    existing.timing = med.timing
+                if existing.duration == "Not specified in discharge summary" and med.duration != "Not specified in discharge summary":
+                    existing.duration = med.duration
+                if len(med.source_passage) > len(existing.source_passage):
+                    existing.source_passage = f"{existing.source_passage} | {med.source_passage}"
+
+        return deduped
+
+    def _extract_stop_medicines(self, raw_text: str) -> List[str]:
+        """Extracts stopped/discontinued medicines and separates them from active prescriptions."""
+        stop_list: List[str] = []
+        patterns = [
+            r'(?:PLEASE\s+STOP|MEDICINES?\s+TO\s+(?:BE\s+)?STOPPED|STOP\s+MEDICATIONS?|DISCONTINUED\s+MEDICINES?|STOPPED\s+MEDICINES?)\s*[:\-]?\s*(.*?)(?=\n[A-Z\s]{4,}[:\-]|\n\d{1,2}\.|\Z)',
+            r'\b(?:stop|discontinue)\s+([A-Za-z0-9\s\.\(\)\-\/]+?)(?:\s*\(.*?\))?(?=\n|,|\.|\Z)'
+        ]
+        for pat in patterns:
+            for match in re.finditer(pat, raw_text, re.IGNORECASE | re.DOTALL):
+                block = match.group(1).strip()
+                for line in block.splitlines():
+                    cleaned = line.strip().lstrip('*-•123456789. ')
+                    cleaned = re.sub(r'^(?:Tab(?:let)?|Cap(?:sule)?|Inj(?:ection)?)\.?\s*', '', cleaned, flags=re.I).strip()
+                    # Filter out non-med words
+                    if cleaned and not any(cleaned.lower().startswith(w) for w in ["smoking", "alcohol", "tobacco", "salt", "sugar"]):
+                        # Extract drug name
+                        drug_name = cleaned.split('(')[0].split('-')[0].split(',')[0].strip()
+                        drug_name = re.sub(r'\s*\d+.*', '', drug_name).strip()
+                        if len(drug_name) >= 3 and drug_name not in stop_list:
+                            stop_list.append(drug_name)
+        return stop_list
 
     def _extract_warning_signs(self, raw_text: str) -> List[WarningSignItem]:
         warnings: List[WarningSignItem] = []
@@ -298,6 +666,24 @@ class MedicalExtractor:
         return warnings
 
     def _extract_follow_ups(self, raw_text: str) -> List[FollowUpAppointment]:
+        if self.h2_pipeline:
+            try:
+                cp = self.h2_pipeline.extract_care_plan(raw_text)
+                if cp.get("follow_ups"):
+                    fus = []
+                    for idx, f in enumerate(cp["follow_ups"]):
+                        fus.append(FollowUpAppointment(
+                            id=f"fu-{idx+1}",
+                            date=f.get("date"),
+                            time=None,
+                            department=f.get("with_whom") or "Hospital OPD",
+                            doctor=None,
+                            source_passage=f.get("purpose") or "Follow-up visit",
+                            is_confirmed=bool(f.get("date"))
+                        ))
+                    return fus
+            except Exception:
+                pass
         follow_ups: List[FollowUpAppointment] = []
         fu_match = re.search(r'(?:FOLLOW-?UP(?:\s*APPOINTMENT)?|REVIEW)\s*[:\-]?.*?\n(.*?)(?=\n[A-Z\s]{4,}[:\-]|\Z)', raw_text, re.DOTALL | re.IGNORECASE)
         target = fu_match.group(1) if fu_match else raw_text

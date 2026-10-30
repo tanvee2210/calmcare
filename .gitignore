@@ -46,8 +46,26 @@ pnpm-debug.log*
 
 # Environment & Local configuration
 .env
+*.env
 *.env.local
 *.env.*.local
+
+# Databases & local stores
+*.db
+*.sqlite
+*.sqlite3
+backend/app/calmcare.db
+
+# Organizer datasets & large temporary files
+H2_Discharge_Summary_to_Care_Plan/
+*.zip
+guidelines_text.txt
+calmcare_score*.json
+score.json
+
+# Submission explicitly tracked
+!submission/
+!submission/**
 
 # IDEs & OS
 .vscode/

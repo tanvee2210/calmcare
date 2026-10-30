@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { api } from './utils/api';
+import { startMedicineReminderScheduler } from './utils/notifications';
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
 import { LogoutConfirmModal } from './components/LogoutConfirmModal';
@@ -28,6 +30,18 @@ const AppContent: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const [demoCaseId, setDemoCaseId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (user) {
+      startMedicineReminderScheduler(async () => {
+        try {
+          return await api.get<any[]>('/api/reminders/list');
+        } catch {
+          return [];
+        }
+      });
+    }
+  }, [user]);
 
   const currentTab = history[historyIndex] || 'landing';
 
@@ -137,7 +151,7 @@ const AppContent: React.FC = () => {
       case 'reminders':
         return <RemindersPage />;
       case 'caregivers':
-        return <CaregiverAccessPage />;
+        return <CaregiverAccessPage onNavigate={navigateTo} />;
       case 'clinical':
       case 'fidelity':
         return <ClinicalFidelityPage />;

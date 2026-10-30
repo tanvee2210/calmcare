@@ -13,10 +13,11 @@ from app.models.schemas import (
     CreateConversationRequest, SendMessageRequest
 )
 from app.models.database import get_db_connection
+from app.services.gemini_service import gemini_service
 
 router = APIRouter(prefix="/api/assistant", tags=["Conversational Assistant & Teach-Back"])
 
-def generate_grounded_answer(raw_text: str, plan: CarePlan, question: str) -> AssistantAnswer:
+def generate_grounded_answer(raw_text: str, plan: CarePlan, question: str, language: str = "en") -> AssistantAnswer:
     q = question.strip().lower()
 
     # Safety Boundary 1: Missed dose questions
@@ -98,7 +99,7 @@ def generate_grounded_answer(raw_text: str, plan: CarePlan, question: str) -> As
         return AssistantAnswer(
             answer=ans,
             is_grounded_in_summary=True,
-            supporting_quote="; ".join(m.source_passage for m in plan.medicines[:3]),
+            supporting_quote="; ".join(m.source_passage for m in plan.medicines[:3] if m.source_passage),
             suggested_followups=[
                 "What should I avoid doing?",
                 "When is my next appointment?",
@@ -144,7 +145,7 @@ def generate_grounded_answer(raw_text: str, plan: CarePlan, question: str) -> As
             return AssistantAnswer(
                 answer=ans,
                 is_grounded_in_summary=True,
-                supporting_quote="; ".join(inst.source_passage for inst in instructions[:3]),
+                supporting_quote="; ".join(inst.source_passage for inst in instructions[:3] if inst.source_passage),
                 suggested_followups=[
                     "What warning signs should I watch for?",
                     "When is my next appointment?",
@@ -167,7 +168,7 @@ def generate_grounded_answer(raw_text: str, plan: CarePlan, question: str) -> As
             return AssistantAnswer(
                 answer=ans,
                 is_grounded_in_summary=True,
-                supporting_quote="; ".join(w.source_passage for w in plan.warning_signs[:3]),
+                supporting_quote="; ".join(w.source_passage for w in plan.warning_signs[:3] if w.source_passage),
                 suggested_followups=[
                     "When is my next appointment?",
                     "What should I avoid doing?",
@@ -270,7 +271,14 @@ def ask_discharge_summary(req: AssistantQuestion, current_user: UserResponse = D
 
     raw_text = doc_row["raw_text"]
     plan = CarePlan(**json.loads(plan_row["plan_data_json"]))
-    return generate_grounded_answer(raw_text, plan, req.question)
+    target_language = req.language or current_user.preferred_language or "en"
+    return gemini_service.generate_chat_response(
+        question=req.question,
+        plan=plan,
+        raw_text=raw_text,
+        conversation_history=req.conversation_history,
+        user_language=target_language
+    )
 
 @router.get("/conversations", response_model=List[ConversationSummary])
 def list_conversations(current_user: UserResponse = Depends(get_current_user)):
@@ -406,7 +414,22 @@ def post_conversation_message(conv_id: str, req: SendMessageRequest, current_use
 
     raw_text = doc_row["raw_text"]
     plan = CarePlan(**json.loads(plan_row["plan_data_json"]))
-    answer = generate_grounded_answer(raw_text, plan, req.text)
+
+    # Fetch recent conversation history for context retention
+    history_rows = conn.execute(
+        "SELECT sender, text FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 10",
+        (conv_id,)
+    ).fetchall()
+    conv_history = [{"sender": r["sender"], "text": r["text"]} for r in history_rows]
+
+    target_language = req.language or current_user.preferred_language or "en"
+    answer = gemini_service.generate_chat_response(
+        question=req.text,
+        plan=plan,
+        raw_text=raw_text,
+        conversation_history=conv_history,
+        user_language=target_language
+    )
 
     now = datetime.now(timezone.utc).isoformat()
     user_msg_id = str(uuid.uuid4())
@@ -458,67 +481,18 @@ def post_conversation_message(conv_id: str, req: SendMessageRequest, current_use
 def get_teach_back_questions(plan_id: str, current_user: UserResponse = Depends(get_current_user)):
     """
     Feature 14: Teach-back understanding check.
-    Generates respectful, non-evaluative questions grounded in the verified plan.
+    Generates respectful, non-evaluative questions grounded in the verified plan via Gemini.
     """
     conn = get_db_connection()
-    row = conn.execute("SELECT plan_data_json FROM care_plans WHERE id = ? AND user_id = ?", (plan_id, current_user.id)).fetchone()
+    row = conn.execute("SELECT plan_data_json, language FROM care_plans WHERE id = ? AND user_id = ?", (plan_id, current_user.id)).fetchone()
     conn.close()
 
     if not row:
         raise HTTPException(status_code=404, detail="Care plan not found.")
 
     plan = CarePlan(**json.loads(row["plan_data_json"]))
-    questions: List[TeachBackQuestion] = []
-
-    # Question 1: Follow-up date
-    if plan.follow_ups and plan.follow_ups[0].date:
-        fu = plan.follow_ups[0]
-        questions.append(TeachBackQuestion(
-            id="tb-fu-1",
-            question="When does your discharge summary instruct you to come for your next hospital follow-up?",
-            options=[
-                f"On {fu.date} (Documented date)",
-                "Only if I feel sick after 6 months",
-                "I do not need to follow up with any doctor"
-            ],
-            correct_option_index=0,
-            instruction_explanation=f"Your summary lists a review appointment on {fu.date} in {fu.department or 'OPD'}.",
-            source_citation=fu.source_passage
-        ))
-
-    # Question 2: First medicine
-    if plan.medicines:
-        m = plan.medicines[0]
-        questions.append(TeachBackQuestion(
-            id=f"tb-med-1",
-            question=f"How often does your discharge summary instruct you to take {m.name}?",
-            options=[
-                f"{m.frequency} (Exactly as written)",
-                "Double the dose whenever feeling tired",
-                "Stop taking it after 1 day"
-            ],
-            correct_option_index=0,
-            instruction_explanation=f"Your summary prescribes {m.name} {m.dose} {m.unit} {m.frequency}.",
-            source_citation=m.source_passage
-        ))
-
-    # Question 3: Warning signs
-    if plan.warning_signs:
-        w = plan.warning_signs[0]
-        questions.append(TeachBackQuestion(
-            id="tb-warn-1",
-            question=f"What should you do if you experience: '{w.sign}'?",
-            options=[
-                "Return to the hospital emergency department or call doctor immediately",
-                "Ignore it and wait for several days",
-                "Search online and take home remedies"
-            ],
-            correct_option_index=0,
-            instruction_explanation=f"This is a documented warning sign that requires urgent medical attention.",
-            source_citation=w.source_passage
-        ))
-
-    return questions
+    lang = row["language"] or current_user.preferred_language or "en"
+    return gemini_service.generate_teach_back_questions(plan, language=lang)
 
 @router.post("/teach-back/submit", response_model=TeachBackEvaluation)
 def evaluate_teach_back(submission: TeachBackSubmit, current_user: UserResponse = Depends(get_current_user)):

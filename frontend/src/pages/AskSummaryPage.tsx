@@ -10,6 +10,7 @@ import {
   AlertCircle,
   RotateCcw,
   Volume2,
+  Square,
   User,
   Bot,
   AlertTriangle,
@@ -18,9 +19,12 @@ import {
   Trash2,
   Clock,
   ChevronRight,
-  Info
+  Info,
+  Check,
+  X
 } from 'lucide-react';
-import { t } from '../utils/i18n';
+import { t, SUPPORTED_LANGUAGES } from '../utils/i18n';
+import { playSpeech, stopAllSpeech } from '../utils/speech';
 
 interface ConversationSummary {
   id: string;
@@ -56,6 +60,16 @@ export const AskSummaryPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [loadingConv, setLoadingConv] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+
+  // Clean up speech synthesis on component unmount
+  useEffect(() => {
+    return () => {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   // Speech Recognition State Machine
   const [micState, setMicState] = useState<MicState>('idle');
@@ -220,7 +234,8 @@ export const AskSummaryPage: React.FC = () => {
         assistant_message: MessageItem;
       }>(`/api/assistant/conversations/${currentId}/messages`, {
         text: textToSend,
-        document_id: activePlan?.document_id
+        document_id: activePlan?.document_id,
+        language: activeLanguage
       });
 
       // Replace optimistic messages with saved response
@@ -256,6 +271,10 @@ export const AskSummaryPage: React.FC = () => {
       return;
     }
 
+    // Stop ongoing TTS speech if playing so mic doesn't capture speaker output
+    stopAllSpeech();
+    setSpeakingMsgId(null);
+
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
@@ -267,27 +286,37 @@ export const AskSummaryPage: React.FC = () => {
 
     try {
       const recognition = new SpeechRecognition();
-      recognition.lang = getSpeechLangCode(activeLanguage);
-      recognition.continuous = false;
+      const langCode = getSpeechLangCode(activeLanguage);
+      recognition.lang = langCode;
+      recognition.continuous = true;
       recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
 
       recognition.onstart = () => {
         setMicState('listening');
         setMicNotice(null);
 
-        // Auto-stop after 10s if no sound
+        // Auto-stop after 12s if no sound
         silenceTimerRef.current = setTimeout(() => {
           stopSpeechRecognition();
           setMicNotice("No speech detected. Tap microphone and speak clearly.");
-        }, 10000);
+        }, 12000);
       };
 
       recognition.onresult = (event: any) => {
         if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-        const transcript = Array.from(event.results)
-          .map((r: any) => r[0].transcript)
-          .join('');
-        setInput(transcript);
+        let fullTranscript = '';
+        for (let i = 0; i < event.results.length; i++) {
+          fullTranscript += event.results[i][0].transcript;
+        }
+        if (fullTranscript.trim()) {
+          setInput(fullTranscript.trim());
+        }
+
+        // Restart silence detection after each spoken chunk (allow natural pauses)
+        silenceTimerRef.current = setTimeout(() => {
+          stopSpeechRecognition();
+        }, 6000);
       };
 
       recognition.onerror = (event: any) => {
@@ -295,13 +324,13 @@ export const AskSummaryPage: React.FC = () => {
         console.warn("Speech recognition error:", event.error);
         if (event.error === 'no-speech') {
           setMicState('idle');
-          setMicNotice("No speech detected. Please speak clearly into your microphone.");
+          setMicNotice("No speech detected. Tap microphone and speak clearly.");
         } else if (event.error === 'not-allowed') {
           setMicState('error');
           setMicNotice("Microphone permission was denied. Please allow microphone access in your browser settings.");
         } else {
           setMicState('idle');
-          setMicNotice(`Microphone paused: ${event.error}`);
+          setMicNotice(`Microphone ended: ${event.error}`);
         }
       };
 
@@ -322,21 +351,50 @@ export const AskSummaryPage: React.FC = () => {
   const stopSpeechRecognition = () => {
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     if (recognitionRef.current) {
-      recognitionRef.current.stop();
+      try {
+        recognitionRef.current.stop();
+      } catch (e) {
+        // Ignore stop on ended recognition
+      }
       recognitionRef.current = null;
     }
     setMicState('idle');
   };
 
-  // Text-to-Speech audio reader
-  const speakText = (text: string) => {
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = getSpeechLangCode(activeLanguage);
-      utterance.rate = 0.9;
-      window.speechSynthesis.speak(utterance);
+  const handleMicStopAndKeep = () => {
+    stopSpeechRecognition();
+  };
+
+  const handleMicCancel = () => {
+    stopSpeechRecognition();
+    setInput('');
+  };
+
+  const handleMicRetry = () => {
+    stopSpeechRecognition();
+    setInput('');
+    setTimeout(() => {
+      toggleSpeechRecognition();
+    }, 250);
+  };
+
+  // Text-to-Speech audio reader with robust multi-language playback and Stop capability
+  const stopSpeaking = () => {
+    stopAllSpeech();
+    setSpeakingMsgId(null);
+  };
+
+  const speakText = (msgId: string, text: string) => {
+    if (speakingMsgId === msgId) {
+      stopSpeaking();
+      return;
     }
+    stopSpeaking();
+    setSpeakingMsgId(msgId);
+    playSpeech(text, activeLanguage, {
+      onEnd: () => setSpeakingMsgId(null),
+      onError: () => setSpeakingMsgId(null),
+    });
   };
 
   return (
@@ -455,22 +513,24 @@ export const AskSummaryPage: React.FC = () => {
                     </div>
                   )}
 
-                  <div className={`max-w-xl rounded-2xl p-3.5 text-xs ${
+                  <div className={`max-w-2xl rounded-2xl p-4 sm:p-5 ${
                     isAssistant
-                      ? 'bg-slate-50 border border-slate-200/80 text-slate-800 shadow-2xs'
+                      ? 'bg-slate-50 border border-slate-200/90 text-slate-900 shadow-2xs'
                       : 'bg-teal-600 text-white shadow-sm'
                   }`}>
-                    {/* Message Body */}
-                    <p className="whitespace-pre-line leading-relaxed text-xs">
+                    {/* Message Body with Patient-Accessible 17px Typography */}
+                    <p className={`whitespace-pre-line leading-relaxed text-[17px] sm:text-lg font-normal ${
+                      isAssistant ? 'text-slate-900' : 'text-white'
+                    }`}>
                       {m.text}
                     </p>
 
                     {/* Supporting Quote Pill */}
                     {m.supporting_quote && (
-                      <div className="mt-2.5 p-2 rounded-lg bg-white border border-teal-100 text-[11px] text-teal-900 flex items-start gap-1.5">
-                        <ShieldCheck className="w-3.5 h-3.5 text-teal-600 shrink-0 mt-0.5" />
+                      <div className="mt-3 p-2.5 rounded-xl bg-white border border-teal-100 text-sm text-teal-900 flex items-start gap-2 shadow-2xs">
+                        <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
                         <div>
-                          <span className="font-bold text-teal-700">Discharge Citation: </span>
+                          <span className="font-bold text-teal-800">Discharge Citation: </span>
                           <span className="italic">"{m.supporting_quote}"</span>
                         </div>
                       </div>
@@ -478,39 +538,52 @@ export const AskSummaryPage: React.FC = () => {
 
                     {/* Caution Warning */}
                     {m.caution_message && (
-                      <div className="mt-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-800 flex items-center gap-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                      <div className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
                         <span className="font-semibold">{m.caution_message}</span>
                       </div>
                     )}
 
-                    {/* Audio Readout Button */}
+                    {/* Audio Readout & Stop Buttons */}
                     {isAssistant && (
-                      <div className="mt-2 flex items-center justify-between pt-1 border-t border-slate-200/50 text-[10px] text-slate-400">
+                      <div className="mt-3 flex items-center justify-between pt-2 border-t border-slate-200/60 text-xs text-slate-500">
                         <span>{new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                        <button
-                          onClick={() => speakText(m.text)}
-                          className="flex items-center gap-1 text-teal-700 hover:text-teal-900 font-semibold"
-                          title="Read out response calmly"
-                        >
-                          <Volume2 className="w-3 h-3" />
-                          <span>Listen</span>
-                        </button>
+                        <div className="flex items-center gap-2">
+                          {speakingMsgId === m.id ? (
+                            <button
+                              onClick={stopSpeaking}
+                              className="flex items-center gap-1.5 text-rose-600 hover:text-rose-800 font-bold bg-rose-50 hover:bg-rose-100 px-3 py-1 rounded-lg border border-rose-200 shadow-2xs transition-all active:scale-95 text-xs sm:text-sm"
+                              title="Stop audio playback immediately"
+                            >
+                              <Square className="w-3.5 h-3.5 fill-rose-600" />
+                              <span>{t('chat_stop_speaking', activeLanguage)}</span>
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => speakText(m.id, m.text)}
+                              className="flex items-center gap-1.5 text-teal-700 hover:text-teal-900 font-bold bg-teal-50 hover:bg-teal-100 px-3 py-1 rounded-lg border border-teal-200 transition-colors text-xs sm:text-sm active:scale-95"
+                              title="Read out response calmly"
+                            >
+                              <Volume2 className="w-3.5 h-3.5 text-teal-700" />
+                              <span>{t('guide_read_aloud', activeLanguage)}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
 
                     {/* Followup suggestion chips */}
                     {isAssistant && m.suggested_followups && m.suggested_followups.length > 0 && (
-                      <div className="mt-3 pt-2 border-t border-slate-200">
-                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
-                          Suggested Questions:
+                      <div className="mt-3.5 pt-2.5 border-t border-slate-200/60">
+                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+                          {t('chat_suggested_title', activeLanguage)}
                         </p>
-                        <div className="flex flex-wrap gap-1.5">
+                        <div className="flex flex-wrap gap-2">
                           {m.suggested_followups.map((chip, cIdx) => (
                             <button
                               key={cIdx}
                               onClick={() => handleSend(chip)}
-                              className="px-2.5 py-1 rounded-lg bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-300 text-[11px] text-slate-700 hover:text-teal-900 font-medium transition-colors text-left"
+                              className="px-3 py-1.5 rounded-xl bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-300 text-sm text-slate-800 hover:text-teal-900 font-semibold transition-colors text-left shadow-2xs"
                             >
                               {chip}
                             </button>
@@ -535,70 +608,119 @@ export const AskSummaryPage: React.FC = () => {
               <div className="w-8 h-8 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-teal-600">
                 <Bot className="w-4 h-4" />
               </div>
-              <span>Searching verified discharge record...</span>
+              <span>{t('chat_typing', activeLanguage)}</span>
             </div>
           )}
 
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Input Composer */}
-        <div className="p-3 border-t border-slate-200 bg-white">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleSend();
-            }}
-            className="flex items-center gap-2"
-          >
-            {/* Microphone Button with State Machine */}
-            <button
-              type="button"
-              onClick={toggleSpeechRecognition}
-              className={`p-2.5 rounded-xl border transition-all active:scale-95 ${
-                micState === 'listening'
-                  ? 'bg-rose-500 border-rose-600 text-white animate-pulse shadow-md shadow-rose-500/20'
-                  : micState === 'error'
-                  ? 'bg-amber-50 border-amber-300 text-amber-700'
-                  : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-              }`}
-              title={
-                micState === 'listening'
-                  ? 'Listening... Tap to stop'
-                  : 'Tap to speak your question in your selected language'
-              }
-            >
-              {micState === 'listening' ? (
-                <MicOff className="w-4 h-4" />
-              ) : (
-                <Mic className="w-4 h-4" />
-              )}
-            </button>
+        {/* Input Composer with Visual Listening Indicator */}
+        <div className="border-t border-slate-200 bg-white">
+          {/* Active Listening Indicator Banner */}
+          {micState === 'listening' && (
+            <div className="px-4 py-2 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 animate-in fade-in">
+              <div className="flex items-center gap-2">
+                <span className="relative flex h-2.5 w-2.5">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-600"></span>
+                </span>
+                <span className="text-xs font-bold text-rose-900">
+                  {t('chat_mic_listening_lang', activeLanguage)} {SUPPORTED_LANGUAGES.find(l => l.code === activeLanguage)?.nativeName || activeLanguage}... {t('chat_mic_listening', activeLanguage)}
+                </span>
+              </div>
 
-            {/* Input Field */}
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask anything about medicines, dosages, appointments, or restrictions..."
-              disabled={loading}
-              className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
-            />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleMicStopAndKeep}
+                  className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold shadow-xs transition-colors flex items-center gap-1"
+                  title={t('chat_mic_stop_keep', activeLanguage)}
+                >
+                  <Check className="w-3 h-3" />
+                  <span>{t('chat_mic_stop_keep', activeLanguage)}</span>
+                </button>
 
-            {/* Send Button */}
-            <button
-              type="submit"
-              disabled={loading || !input.trim()}
-              className={`p-2.5 rounded-xl text-white font-bold transition-all active:scale-95 shadow-sm ${
-                loading || !input.trim()
-                  ? 'bg-slate-300 cursor-not-allowed'
-                  : 'bg-teal-600 hover:bg-teal-700 shadow-teal-600/20'
-              }`}
-              title="Send question"
+                <button
+                  type="button"
+                  onClick={handleMicRetry}
+                  className="px-2 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-[11px] font-semibold transition-colors flex items-center gap-1"
+                  title={t('chat_mic_retry', activeLanguage)}
+                >
+                  <RotateCcw className="w-3 h-3 text-slate-500" />
+                  <span>{t('chat_mic_retry', activeLanguage)}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleMicCancel}
+                  className="px-2 py-1 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold transition-colors flex items-center gap-1"
+                  title={t('chat_mic_cancel', activeLanguage)}
+                >
+                  <X className="w-3 h-3 text-rose-500" />
+                  <span>{t('chat_mic_cancel', activeLanguage)}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="p-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSend();
+              }}
+              className="flex items-center gap-2"
             >
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
+              {/* Microphone Button with State Machine */}
+              <button
+                type="button"
+                onClick={toggleSpeechRecognition}
+                className={`p-2.5 rounded-xl border transition-all active:scale-95 ${
+                  micState === 'listening'
+                    ? 'bg-rose-500 border-rose-600 text-white animate-pulse shadow-md shadow-rose-500/20'
+                    : micState === 'error'
+                    ? 'bg-amber-50 border-amber-300 text-amber-700'
+                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                }`}
+                title={
+                  micState === 'listening'
+                    ? t('chat_mic_stop', activeLanguage)
+                    : t('chat_mic_listening', activeLanguage)
+                }
+              >
+                {micState === 'listening' ? (
+                  <MicOff className="w-4 h-4" />
+                ) : (
+                  <Mic className="w-4 h-4" />
+                )}
+              </button>
+
+              {/* Input Field */}
+              <input
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={t('chat_placeholder', activeLanguage)}
+                disabled={loading}
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+              />
+
+              {/* Send Button */}
+              <button
+                type="submit"
+                disabled={loading || !input.trim()}
+                className={`p-2.5 rounded-xl text-white font-bold transition-all active:scale-95 shadow-sm ${
+                  loading || !input.trim()
+                    ? 'bg-slate-300 cursor-not-allowed'
+                    : 'bg-teal-600 hover:bg-teal-700 shadow-teal-600/20'
+                }`}
+                title={t('chat_send', activeLanguage)}
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
         </div>
       </div>
     </div>

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Sparkles, Volume2, Globe, Clock, FileText, CheckCircle2, X, RefreshCw } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Sparkles, Volume2, Square, Globe, Clock, FileText, CheckCircle2, X, RefreshCw, AlertCircle, RotateCcw } from 'lucide-react';
 import { api } from '../utils/api';
 import { t } from '../utils/i18n';
+import { playSpeech, stopAllSpeech } from '../utils/speech';
 
 interface ExplainAgainModalProps {
   isOpen: boolean;
@@ -24,62 +25,94 @@ export const ExplainAgainModal: React.FC<ExplainAgainModalProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const [result, setResult] = useState<any>(null);
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [audioError, setAudioError] = useState<string | null>(null);
+
+  // Client-side explanation cache to eliminate duplicate network requests and provide instant switching
+  const cacheRef = useRef<Record<string, any>>({});
+  const inFlightRef = useRef<string | null>(null);
+
+  // Stop any ongoing speech when modal unmounts or opens
+  useEffect(() => {
+    return () => {
+      stopAllSpeech();
+    };
+  }, []);
 
   if (!isOpen) return null;
 
   const handleFetchExplanation = async (mode: 'simpler' | 'slower' | 'language' | 'audio' | 'source') => {
     setSelectedMode(mode);
+    setApiError(null);
+    setAudioError(null);
+
+    // Stop existing speech before switching mode
+    stopAllSpeech();
+    setIsSpeaking(false);
+
+    const cacheKey = `${itemId}:${mode}:${currentLanguage}`;
+    if (cacheRef.current[cacheKey]) {
+      const cached = cacheRef.current[cacheKey];
+      setResult(cached);
+      if (mode === 'slower' || mode === 'audio') {
+        speakText(cached.simplified_explanation, mode === 'slower' ? 0.70 : 0.85);
+      }
+      return;
+    }
+
+    // Avoid duplicate concurrent request for same item and mode
+    if (inFlightRef.current === cacheKey) return;
+    inFlightRef.current = cacheKey;
+
     setLoading(true);
     setResult(null);
 
-    // Stop existing speech if any
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
-    }
-
     try {
-      const data = await api.post<any>(`/api/careplan/${planId}/explain-again?item_id=${encodeURIComponent(itemId)}&mode=${mode}`);
+      const data = await api.post<any>(
+        `/api/careplan/${planId}/explain-again?item_id=${encodeURIComponent(itemId)}&mode=${mode}&language=${encodeURIComponent(currentLanguage)}`
+      );
+      cacheRef.current[cacheKey] = data;
       setResult(data);
 
       if (mode === 'slower' || mode === 'audio') {
         speakText(data.simplified_explanation, mode === 'slower' ? 0.70 : 0.85);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to explain again:", err);
+      setApiError(err.message || "Failed to load explanation. Tap Retry to try again.");
     } finally {
+      inFlightRef.current = null;
       setLoading(false);
     }
   };
 
   const speakText = (text: string, rate: number = 0.85) => {
-    if (!('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
+    if (!text || !text.trim()) return;
+    setAudioError(null);
+    stopAllSpeech();
 
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = rate;
-    utterance.pitch = 1.0;
+    const utterance = playSpeech(text, currentLanguage, {
+      rate,
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => setIsSpeaking(false),
+      onError: (err) => {
+        console.warn("Speech synthesis error:", err);
+        setIsSpeaking(false);
+        setAudioError("Audio playback paused. Tap Retry Audio to replay.");
+      }
+    });
 
-    // Pick voice matching language
-    const voices = window.speechSynthesis.getVoices();
-    const langVoice = voices.find(v => v.lang.startsWith(currentLanguage) || v.lang.includes('IN'));
-    if (langVoice) {
-      utterance.voice = langVoice;
+    if (!utterance) {
+      setAudioError("Speech synthesis unavailable on this device.");
     }
-
-    utterance.onstart = () => setIsSpeaking(true);
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
-
-    window.speechSynthesis.speak(utterance);
   };
 
   const handleClose = () => {
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
-    }
+    stopAllSpeech();
+    setIsSpeaking(false);
     setResult(null);
+    setApiError(null);
+    setAudioError(null);
     onClose();
   };
 
@@ -87,35 +120,35 @@ export const ExplainAgainModal: React.FC<ExplainAgainModalProps> = ({
     {
       id: 'simpler' as const,
       label: t('explain_simpler', currentLanguage),
-      desc: "Uses plain everyday words (approx. Class 5 reading level) without altering medical numbers or doses.",
+      desc: t('explain_simpler_desc', currentLanguage),
       icon: Sparkles,
       color: "text-emerald-700 bg-emerald-50 border-emerald-200"
     },
     {
       id: 'slower' as const,
       label: t('explain_slower', currentLanguage),
-      desc: "Deliberate 0.70x spoken pacing with calming pauses between numbers and instructions.",
+      desc: t('explain_slower_desc', currentLanguage),
       icon: Clock,
       color: "text-blue-700 bg-blue-50 border-blue-200"
     },
     {
       id: 'language' as const,
       label: t('explain_language', currentLanguage),
-      desc: "Provides verified instruction in your chosen regional language.",
+      desc: t('explain_language_desc', currentLanguage),
       icon: Globe,
       color: "text-purple-700 bg-purple-50 border-purple-200"
     },
     {
       id: 'audio' as const,
       label: t('explain_audio', currentLanguage),
-      desc: "Reads the instruction aloud in a clear, soothing voice.",
+      desc: t('explain_audio_desc', currentLanguage),
       icon: Volume2,
       color: "text-amber-700 bg-amber-50 border-amber-200"
     },
     {
       id: 'source' as const,
       label: t('explain_source', currentLanguage),
-      desc: "Displays the original unchanged line from your discharge summary.",
+      desc: t('explain_source_desc', currentLanguage),
       icon: FileText,
       color: "text-slate-700 bg-slate-50 border-slate-200"
     }
@@ -180,7 +213,23 @@ export const ExplainAgainModal: React.FC<ExplainAgainModalProps> = ({
         {loading && (
           <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center gap-2 text-sm text-slate-600">
             <RefreshCw className="w-4 h-4 animate-spin text-teal-600" />
-            Preparing gentle explanation...
+            <span>{t('explain_preparing', currentLanguage)}</span>
+          </div>
+        )}
+
+        {apiError && !loading && (
+          <div className="mt-4 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{apiError}</span>
+            </div>
+            <button
+              onClick={() => handleFetchExplanation(selectedMode)}
+              className="px-3 py-1 rounded-lg bg-white border border-rose-300 text-rose-700 font-bold hover:bg-rose-100 transition-colors flex items-center gap-1 shrink-0"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>{t('explain_retry', currentLanguage)}</span>
+            </button>
           </div>
         )}
 
@@ -189,23 +238,51 @@ export const ExplainAgainModal: React.FC<ExplainAgainModalProps> = ({
             <div className="flex items-center justify-between mb-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 uppercase tracking-wide">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                Gentle Explanation
+                {t('explain_gentle_heading', currentLanguage)}
               </span>
-              <button
-                onClick={() => speakText(result.simplified_explanation, selectedMode === 'slower' ? 0.70 : 0.85)}
-                className="text-xs flex items-center gap-1 font-semibold text-teal-700 hover:text-teal-900 bg-white px-2.5 py-1 rounded-md border border-teal-200 shadow-2xs hover:bg-teal-50"
-              >
-                <Volume2 className="w-3.5 h-3.5" />
-                {isSpeaking ? "Speaking..." : "Read Again"}
-              </button>
+              <div className="flex items-center gap-1.5">
+                {isSpeaking ? (
+                  <button
+                    onClick={() => {
+                      stopAllSpeech();
+                      setIsSpeaking(false);
+                    }}
+                    className="text-xs flex items-center gap-1 font-semibold text-rose-700 hover:text-rose-900 bg-rose-50 px-2.5 py-1 rounded-md border border-rose-200 shadow-2xs hover:bg-rose-100 transition-colors"
+                  >
+                    <Square className="w-3 h-3 fill-rose-700" />
+                    <span>{t('explain_stop_audio', currentLanguage)}</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => speakText(result.simplified_explanation, selectedMode === 'slower' ? 0.70 : 0.85)}
+                    className="text-xs flex items-center gap-1 font-semibold text-teal-700 hover:text-teal-900 bg-white px-2.5 py-1 rounded-md border border-teal-200 shadow-2xs hover:bg-teal-50 transition-colors"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>{t('explain_read_aloud', currentLanguage)}</span>
+                  </button>
+                )}
+              </div>
             </div>
             <p className="text-sm font-medium text-slate-800 leading-relaxed">
               {result.simplified_explanation}
             </p>
 
+            {audioError && (
+              <div className="mt-2.5 pt-2 border-t border-emerald-200/60 text-xs text-amber-800 flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>{audioError}</span>
+                <button
+                  onClick={() => speakText(result.simplified_explanation, selectedMode === 'slower' ? 0.70 : 0.85)}
+                  className="ml-1 text-teal-800 underline font-semibold hover:text-teal-950"
+                >
+                  {t('explain_retry_audio', currentLanguage)}
+                </button>
+              </div>
+            )}
+
             {result.source_proof && (
               <div className="mt-3 pt-3 border-t border-emerald-200/60 text-xs text-slate-600">
-                <span className="font-semibold text-slate-700">Source Quote:</span>
+                <span className="font-semibold text-slate-700">{t('explain_source_quote', currentLanguage)}</span>
                 <span className="italic ml-1">"{result.source_proof}"</span>
               </div>
             )}

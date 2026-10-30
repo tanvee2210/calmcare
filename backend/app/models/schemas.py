@@ -89,6 +89,12 @@ class MedicineItem(BaseModel):
     review_status: str = "extracted" # "extracted", "confirmed", "flagged"
     is_critical_flag: bool = False
     flag_reason: Optional[str] = None
+    brand_name: Optional[str] = None
+    generic_name: Optional[str] = None
+    strength: Optional[str] = None
+    prescribed_dose: Optional[str] = None
+    instructions: Optional[str] = None
+    requires_review: bool = False
 
 class WarningSignItem(BaseModel):
     id: str
@@ -125,6 +131,7 @@ class StructuredExtraction(BaseModel):
     primary_diagnosis: str
     condition_category: str # "cardiac", "diabetes", "post-op", "respiratory", "maternity", "general"
     medicines: List[MedicineItem]
+    stop_medicines: List[str] = []
     warning_signs: List[WarningSignItem]
     follow_ups: List[FollowUpAppointment]
     instructions: List[DietActivityInstruction]
@@ -158,6 +165,7 @@ class CarePlan(BaseModel):
     hospital_course: Optional[str] = None
     checklist: Optional[List[str]] = None
     medicines: List[MedicineItem]
+    stop_medicines: List[str] = []
     warning_signs: List[WarningSignItem]
     follow_ups: List[FollowUpAppointment]
     instructions: List[DietActivityInstruction]
@@ -209,6 +217,7 @@ class AssistantQuestion(BaseModel):
     document_id: str
     question: str
     conversation_history: Optional[List[Dict[str, str]]] = None
+    language: Optional[str] = None
 
 class AssistantAnswer(BaseModel):
     answer: str
@@ -265,8 +274,35 @@ class DailyCheckInSubmit(BaseModel):
     symptoms: List[str]
     urgent_symptom_detected: bool = False
     urgent_guidance: Optional[str] = None
-    completed_all_meds: bool
+    completed_all_meds: bool = True
+    completed_meds: Optional[bool] = None
     notes: Optional[str] = None
+
+# --- Medicine Adherence & Caregiver Sync Schemas ---
+class MedicineAdherenceToggle(BaseModel):
+    care_plan_id: Optional[str] = None
+    medicine_name: str
+    slot: str
+    dose: Optional[str] = None
+    log_date: str # YYYY-MM-DD
+    taken: bool
+
+class CaregiverAdherenceItem(BaseModel):
+    medicine_name: str
+    slot: str
+    dose: str
+    status: str # "Taken", "Pending", "Missed"
+    taken_at: Optional[str] = None
+    log_date: str
+
+class CaregiverAdherenceSummary(BaseModel):
+    patient_id: str
+    patient_name: str
+    date: str
+    total_medicines: int
+    taken_count: int
+    adherence_percentage: int
+    records: List[CaregiverAdherenceItem]
 
 # --- Version Diff & Impact Analysis Schemas ---
 class VersionDiffResponse(BaseModel):
@@ -313,4 +349,5 @@ class CreateConversationRequest(BaseModel):
 class SendMessageRequest(BaseModel):
     text: str
     document_id: Optional[str] = None
+    language: Optional[str] = None
 

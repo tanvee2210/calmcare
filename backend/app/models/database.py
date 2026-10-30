@@ -38,6 +38,15 @@ def init_db():
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS password_resets (
+            token TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            is_used INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS caregiver_shares (
             id TEXT PRIMARY KEY,
             patient_id TEXT NOT NULL,
@@ -79,7 +88,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS reminders (
             id TEXT PRIMARY KEY,
             user_id TEXT NOT NULL,
-            care_plan_id TEXT NOT NULL,
+            care_plan_id TEXT,
             medicine_name TEXT NOT NULL,
             dose TEXT NOT NULL,
             slot TEXT NOT NULL,
@@ -87,7 +96,7 @@ def init_db():
             status TEXT NOT NULL DEFAULT 'active',
             created_at TEXT NOT NULL,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
-            FOREIGN KEY(care_plan_id) REFERENCES care_plans(id) ON DELETE CASCADE
+            FOREIGN KEY(care_plan_id) REFERENCES care_plans(id) ON DELETE SET NULL
         );
 
         CREATE TABLE IF NOT EXISTS reminder_logs (
@@ -111,6 +120,21 @@ def init_db():
             notes TEXT,
             created_at TEXT NOT NULL,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS medicine_adherence (
+            id TEXT PRIMARY KEY,
+            patient_id TEXT NOT NULL,
+            care_plan_id TEXT,
+            medicine_name TEXT NOT NULL,
+            slot TEXT NOT NULL,
+            dose TEXT,
+            log_date TEXT NOT NULL,
+            taken INTEGER NOT NULL DEFAULT 1,
+            taken_at TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(patient_id) REFERENCES users(id) ON DELETE CASCADE,
+            UNIQUE(patient_id, medicine_name, slot, log_date)
         );
 
         CREATE TABLE IF NOT EXISTS conversations (
@@ -150,8 +174,10 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_plans_user ON care_plans(user_id);
         CREATE INDEX IF NOT EXISTS idx_reminders_user ON reminders(user_id);
         CREATE INDEX IF NOT EXISTS idx_checkins_user ON recovery_checkins(user_id);
+        CREATE INDEX IF NOT EXISTS idx_adherence_patient_date ON medicine_adherence(patient_id, log_date);
         CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id);
         CREATE INDEX IF NOT EXISTS idx_chat_messages_conv ON chat_messages(conversation_id);
+        CREATE INDEX IF NOT EXISTS idx_resets_token ON password_resets(token);
         """)
     conn.close()
 

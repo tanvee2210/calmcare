@@ -1,12 +1,11 @@
 import pytest
-from fastapi.testclient import TestClient
-from app.main import app
+from tests.client_helper import get_test_client
 from app.models.database import init_db
 
 @pytest.fixture(scope="module")
 def client():
     init_db()
-    with TestClient(app) as c:
+    with get_test_client() as c:
         yield c
 
 def test_full_recovery_flow_and_assistant(client):

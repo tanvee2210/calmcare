@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../utils/api';
+import { t } from '../utils/i18n';
 import {
   Upload,
   Camera,
@@ -19,7 +20,7 @@ interface DocumentUploadPageProps {
 }
 
 export const DocumentUploadPage: React.FC<DocumentUploadPageProps> = ({ onUploadSuccess, initialCaseId }) => {
-  const { setActivePlan } = useAuth();
+  const { setActivePlan, activeLanguage } = useAuth();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [textInput, setTextInput] = useState('');
   const [useCamera, setUseCamera] = useState(false);
@@ -291,10 +292,10 @@ Follow up: In ??? days.`
       
       <div className="mb-8 text-center sm:text-left">
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-          Upload or Photograph Discharge Summary
+          {t('upload_title', activeLanguage)}
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          Feature 1 & 2 • PDF, camera snapshot, or direct synthetic clinical cases.
+          {t('upload_subtitle', activeLanguage)}
         </p>
       </div>
 
@@ -302,7 +303,7 @@ Follow up: In ??? days.`
         <div className="mb-6 p-4 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-3">
           <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
           <div>
-            <span className="font-bold block">Document Processing Notice:</span>
+            <span className="font-bold block">{t('upload_notice_title', activeLanguage)}</span>
             {error}
           </div>
         </div>
@@ -334,7 +335,7 @@ Follow up: In ??? days.`
             }}
           />
           <Upload className="w-8 h-8 text-teal-600 mx-auto mb-2" />
-          <h3 className="text-sm font-bold text-slate-900">Choose PDF / Image</h3>
+          <h3 className="text-sm font-bold text-slate-900">{t('upload_mode_file', activeLanguage)}</h3>
           <p className="text-[11px] text-slate-500 mt-1">
             {selectedFile ? selectedFile.name : 'PDF, JPG or PNG (Up to 25MB)'}
           </p>
@@ -350,9 +351,9 @@ Follow up: In ??? days.`
           }`}
         >
           <Camera className="w-8 h-8 text-teal-600 mx-auto mb-2" />
-          <h3 className="text-sm font-bold text-slate-900">Photograph Paper</h3>
+          <h3 className="text-sm font-bold text-slate-900">{t('upload_mode_camera', activeLanguage)}</h3>
           <p className="text-[11px] text-slate-500 mt-1">
-            {capturedPhoto ? '1 Page Photo Captured ✓' : 'Use phone or web camera'}
+            {capturedPhoto ? '1 Page Photo Captured ✓' : t('upload_camera_open', activeLanguage)}
           </p>
         </div>
 
@@ -370,7 +371,7 @@ Follow up: In ??? days.`
           }`}
         >
           <Sparkles className="w-8 h-8 text-teal-600 mx-auto mb-2" />
-          <h3 className="text-sm font-bold text-slate-900">Synthetic Cases</h3>
+          <h3 className="text-sm font-bold text-slate-900">{t('upload_mode_text', activeLanguage)}</h3>
           <p className="text-[11px] text-slate-500 mt-1">
             5 clinical benchmark conditions
           </p>
@@ -386,13 +387,13 @@ Follow up: In ??? days.`
               onClick={captureSnapshot}
               className="px-6 py-2.5 bg-teal-600 text-white rounded-xl text-xs font-bold hover:bg-teal-700 shadow-md flex items-center gap-2"
             >
-              <Camera className="w-4 h-4" /> Take Snapshot
+              <Camera className="w-4 h-4" /> {t('upload_camera_capture', activeLanguage)}
             </button>
             <button
               onClick={stopCamera}
               className="px-4 py-2.5 bg-slate-700 text-white rounded-xl text-xs font-semibold hover:bg-slate-600"
             >
-              Cancel
+              {t('upload_camera_stop', activeLanguage)}
             </button>
           </div>
         </div>
@@ -421,7 +422,7 @@ Follow up: In ??? days.`
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm mb-8">
         <div className="flex items-center justify-between mb-3">
           <label className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-            Discharge Summary Text / Synthetic Case
+            {t('upload_mode_text', activeLanguage)}
           </label>
           <select
             onChange={e => {
@@ -434,7 +435,7 @@ Follow up: In ??? days.`
             }}
             className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium text-slate-800"
           >
-            <option value="">Load Grounded Case...</option>
+            <option value="">{t('upload_select_sample', activeLanguage)}</option>
             {Object.entries(SYNTHETIC_SAMPLES).map(([key, item]) => (
               <option key={key} value={key}>{item.title}</option>
             ))}
@@ -468,7 +469,7 @@ Follow up: In ??? days.`
           disabled={loading || (!selectedFile && !capturedPhoto && !textInput.trim())}
           className="w-full sm:w-auto px-8 py-3.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-base font-bold shadow-lg shadow-teal-600/20 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-50"
         >
-          {loading ? 'Processing Document & Verifying Facts...' : 'Generate Verified Patient Plan'}
+          {loading ? t('upload_btn_processing', activeLanguage) : t('upload_btn_process', activeLanguage)}
           <ArrowRight className="w-5 h-5" />
         </button>
       </div>

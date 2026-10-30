@@ -28,6 +28,12 @@ export interface MedicineItem {
   review_status: string;
   is_critical_flag: boolean;
   flag_reason?: string;
+  brand_name?: string;
+  generic_name?: string;
+  strength?: string;
+  prescribed_dose?: string;
+  instructions?: string;
+  requires_review?: boolean;
 }
 
 export interface WarningSignItem {

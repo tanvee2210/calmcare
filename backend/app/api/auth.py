@@ -217,4 +217,80 @@ def get_me(current_user: UserResponse = Depends(get_current_user)):
 
 @router.post("/password-reset-request")
 def request_password_reset(req: PasswordResetRequest):
-    return {"message": "If this email is registered, password reset guidance has been dispatched."}
+    norm_email = req.email.strip().lower()
+    conn = get_db_connection()
+    user_row = conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone()
+    
+    if not user_row:
+        conn.close()
+        # Return generic message to prevent email enumeration
+        return {
+            "message": "If this email is registered, password reset instructions have been generated.",
+            "reset_token": None
+        }
+
+    user_id = user_row["id"]
+    token = secrets.token_urlsafe(24)
+    now = datetime.now(timezone.utc)
+    expires_at = (now + timedelta(hours=1)).isoformat()
+    now_str = now.isoformat()
+
+    with conn:
+        conn.execute(
+            "INSERT INTO password_resets (token, user_id, expires_at, is_used, created_at) VALUES (?, ?, ?, 0, ?)",
+            (token, user_id, expires_at, now_str)
+        )
+    conn.close()
+
+    log_audit_event(user_id, "password_reset_requested", {"email": norm_email})
+
+    return {
+        "message": "Password reset token generated. Use this token to set a new password.",
+        "reset_token": token
+    }
+
+@router.post("/password-reset-confirm")
+def confirm_password_reset(req: PasswordResetConfirm):
+    if len(req.new_password) < 8:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 8 characters long."
+        )
+
+    conn = get_db_connection()
+    reset_row = conn.execute(
+        "SELECT * FROM password_resets WHERE token = ? AND is_used = 0",
+        (req.token.strip(),)
+    ).fetchone()
+
+    if not reset_row:
+        conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or already used password reset token."
+        )
+
+    # Check expiration
+    expires_at = datetime.fromisoformat(reset_row["expires_at"])
+    if datetime.now(timezone.utc) > expires_at:
+        conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password reset token has expired. Please request a new one."
+        )
+
+    user_id = reset_row["user_id"]
+    new_pw_hash = hash_password(req.new_password)
+    now_str = datetime.now(timezone.utc).isoformat()
+
+    with conn:
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_pw_hash, user_id))
+        conn.execute("UPDATE password_resets SET is_used = 1 WHERE token = ?", (req.token.strip(),))
+        # Revoke all previous active sessions
+        conn.execute("UPDATE sessions SET is_revoked = 1 WHERE user_id = ?", (user_id,))
+
+    conn.close()
+    log_audit_event(user_id, "password_reset_completed", {})
+
+    return {"message": "Your password has been successfully reset. Please sign in with your new password."}
+

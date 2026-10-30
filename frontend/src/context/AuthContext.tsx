@@ -6,6 +6,7 @@ interface AuthContextType {
   user: User | null;
   loading: boolean;
   language: string;
+  activeLanguage: string;
   setLanguage: (lang: string) => void;
   accessibilityMode: boolean;
   toggleAccessibility: () => void;
@@ -28,9 +29,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return saved ? JSON.parse(saved) : null;
   });
 
-  const setLanguage = (lang: string) => {
+  const setLanguage = async (lang: string) => {
     setLanguageState(lang);
     localStorage.setItem('calmcare_lang', lang);
+    window.dispatchEvent(new Event('storage'));
+    window.dispatchEvent(new CustomEvent('calmcare_language_changed', { detail: { language: lang } }));
+
+    // Proactively translate or restore active care plan across all views
+    if (activePlan) {
+      if (lang === 'en') {
+        try {
+          const res = await api.post<any>('/api/careplan/translate', {
+            care_plan_id: activePlan.id,
+            target_language: 'en'
+          });
+          if (res && res.care_plan) {
+            updateActivePlan(res.care_plan);
+          } else if ((activePlan as any)._base_en_plan) {
+            updateActivePlan((activePlan as any)._base_en_plan);
+          }
+        } catch (e) {
+          if ((activePlan as any)._base_en_plan) {
+            updateActivePlan((activePlan as any)._base_en_plan);
+          }
+        }
+      } else {
+        try {
+          const res = await api.post<any>('/api/careplan/translate', {
+            care_plan_id: activePlan.id,
+            target_language: lang
+          });
+          if (res && res.care_plan) {
+            const newPlan = res.care_plan;
+            if (!(newPlan as any)._base_en_plan) {
+              (newPlan as any)._base_en_plan = (activePlan as any)._base_en_plan || activePlan;
+            }
+            updateActivePlan(newPlan);
+          }
+        } catch (e) {
+          console.warn("Could not translate active plan on language switch:", e);
+        }
+      }
+    }
   };
 
   const toggleAccessibility = () => {
@@ -81,9 +121,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       document.body.classList.add('high-contrast', 'font-accessible-large');
     }
     refreshUser();
+    if (activePlan && activePlan.language !== language) {
+      setLanguage(language);
+    }
   }, []);
 
   const login = (token: string, newUser: User) => {
+    // Clear any previous patient's active plan on new login
+    updateActivePlan(null);
     setStoredToken(token);
     setUser(newUser);
   };
@@ -106,6 +151,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         loading,
         language,
+        activeLanguage: language,
         setLanguage,
         accessibilityMode,
         toggleAccessibility,

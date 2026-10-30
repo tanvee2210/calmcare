@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../utils/api';
 import { Reminder } from '../types';
+import { t } from '../utils/i18n';
+import { NotificationBanner } from '../components/NotificationBanner';
 import {
   Bell,
   CheckCircle2,
@@ -15,7 +17,7 @@ import {
 } from 'lucide-react';
 
 export const RemindersPage: React.FC = () => {
-  const { user, activePlan } = useAuth();
+  const { user, activePlan, activeLanguage } = useAuth();
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
@@ -23,8 +25,10 @@ export const RemindersPage: React.FC = () => {
   const [feeling, setFeeling] = useState<'better' | 'same' | 'worse'>('same');
   const [symptoms, setSymptoms] = useState<string[]>([]);
   const [completedMeds, setCompletedMeds] = useState(true);
+  const [notes, setNotes] = useState('');
   const [checkinHistory, setCheckinHistory] = useState<any[]>([]);
   const [urgentAlert, setUrgentAlert] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const potentialSymptoms = [
     "Mild fatigue",
@@ -81,109 +85,101 @@ export const RemindersPage: React.FC = () => {
   const submitCheckin = async (e: React.FormEvent) => {
     e.preventDefault();
     setUrgentAlert(null);
+    setSubmitting(true);
+
     try {
       const res = await api.post<any>('/api/reminders/check-in', {
         feeling_level: feeling,
         symptoms,
         completed_all_meds: completedMeds,
+        notes: notes.trim() || undefined,
       });
 
       if (res.urgent_symptom_detected) {
         setUrgentAlert(res.urgent_guidance);
       } else {
-        setActionNotice("Daily recovery check-in recorded successfully.");
+        setActionNotice(t('rem_checkin_success', activeLanguage));
         setTimeout(() => setActionNotice(null), 4000);
       }
 
       setSymptoms([]);
+      setNotes('');
       loadHistory();
     } catch (e: any) {
-      alert("Error submitting check-in: " + e.message);
+      alert("Error submitting check-in: " + (e.message || "Failed to save recovery check-in."));
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
       
+      {/* Real Browser Push Notifications Control */}
+      <NotificationBanner />
+
       <div className="mb-6">
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
           <Bell className="w-7 h-7 text-teal-600" />
-          Reminders & Daily Recovery Check-in
+          {t('rem_title', activeLanguage)}
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          Features 18, 21, 22 & 23 • Patient-reported adherence and recovery trends with immediate urgent triage.
+          {t('rem_subtitle', activeLanguage)}
         </p>
       </div>
 
       {actionNotice && (
-        <div className="mb-6 p-4 bg-teal-50 border border-teal-200 rounded-xl text-xs text-teal-900 flex items-start gap-2 animate-in fade-in">
-          <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
+        <div className="mb-6 p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>{actionNotice}</span>
         </div>
       )}
 
       {urgentAlert && (
-        <div className="mb-6 p-5 bg-rose-50 border-2 border-rose-600 rounded-2xl text-rose-950 text-xs shadow-md animate-in fade-in">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-6 h-6 text-rose-600 shrink-0 mt-0.5" />
-            <div>
-              <h3 className="text-sm font-black text-rose-900 uppercase tracking-wider">
-                Emergency Warning Sign Detected!
-              </h3>
-              <p className="mt-1 font-medium leading-relaxed">{urgentAlert}</p>
-              <div className="mt-3">
-                <a
-                  href="tel:108"
-                  className="px-4 py-2 bg-rose-600 text-white rounded-lg font-bold text-xs shadow-sm inline-block"
-                >
-                  Call Ambulance (108) Now
-                </a>
-              </div>
-            </div>
+        <div className="mb-6 p-5 bg-rose-50 border-2 border-rose-300 rounded-2xl text-xs text-rose-900 space-y-2">
+          <div className="flex items-center gap-2 font-bold text-rose-700 text-sm">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 animate-bounce" />
+            <span>{t('rem_urgent_title', activeLanguage)}</span>
           </div>
+          <p className="leading-relaxed">{urgentAlert}</p>
         </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
         
-        {/* Column 1: Reminders & Task Actions */}
+        {/* Column 1: Active In-App Reminder Times */}
         <div>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-base font-bold text-slate-900">
-              Active Medicine Reminders
-            </h2>
-            <span className="text-xs text-slate-500 font-medium">
-              {reminders.length} Active
-            </span>
-          </div>
+          <h2 className="text-base font-bold text-slate-900 mb-4 flex items-center gap-2">
+            <Clock className="w-4 h-4 text-teal-600" />
+            {t('rem_active_times', activeLanguage)}
+          </h2>
 
           {reminders.length > 0 ? (
             <div className="space-y-3">
-              {reminders.map(r => (
-                <div key={r.id} className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              {reminders.map(rem => (
+                <div key={rem.id} className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs flex items-center justify-between">
                   <div>
-                    <span className="text-sm font-bold text-slate-900 block">{r.medicine_name}</span>
-                    <span className="text-xs text-slate-500">
-                      Take {r.dose} • {r.slot} ({r.preferred_time})
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900">{rem.medicine_name}</span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-50 text-teal-700">
+                        {rem.slot}
+                      </span>
+                    </div>
+                    <span className="text-xs text-slate-500 block mt-0.5">
+                      Dose: {rem.dose} • Time: <strong className="text-slate-800">{rem.preferred_time}</strong>
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1.5 self-end sm:self-center">
+                  <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => handleReminderAction(r.id, 'taken')}
-                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-xs active:scale-95"
+                      onClick={() => handleReminderAction(rem.id, 'taken')}
+                      className="px-2.5 py-1 bg-teal-50 hover:bg-teal-100 text-teal-700 rounded-lg text-xs font-bold"
                     >
-                      Taken ✓
+                      Taken
                     </button>
                     <button
-                      onClick={() => handleReminderAction(r.id, 'snoozed')}
-                      className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold"
-                    >
-                      Snooze
-                    </button>
-                    <button
-                      onClick={() => handleReminderAction(r.id, 'skipped')}
-                      className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg text-xs font-semibold"
+                      onClick={() => handleReminderAction(rem.id, 'skipped')}
+                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg text-xs"
                     >
                       Skip
                     </button>
@@ -194,33 +190,34 @@ export const RemindersPage: React.FC = () => {
           ) : (
             <div className="p-8 bg-white rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
               <Clock className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-              No active reminder times saved yet. Go to your 7-Day Timetable to enable reminder preferences.
+              {t('rem_no_active', activeLanguage)}
             </div>
           )}
         </div>
 
         {/* Column 2: Daily Recovery Check-in */}
         <div>
-          <h2 className="text-base font-bold text-slate-900 mb-4">
-            Daily Recovery Check-In
+          <h2 className="text-base font-bold text-slate-900 mb-4 flex items-center gap-2">
+            <Heart className="w-4 h-4 text-teal-600" />
+            {t('rem_checkin_title', activeLanguage)}
           </h2>
 
-          <form onSubmit={submitCheckin} className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+          <form onSubmit={submitCheckin} className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                How are you feeling today?
+                {t('rem_how_feeling', activeLanguage)}
               </label>
               <div className="grid grid-cols-3 gap-2">
                 {[
-                  { id: 'better', label: 'Better' },
-                  { id: 'same', label: 'About the same' },
-                  { id: 'worse', label: 'More uncomfortable' },
+                  { id: 'better', label: t('rem_feeling_better', activeLanguage) },
+                  { id: 'same', label: t('rem_feeling_same', activeLanguage) },
+                  { id: 'worse', label: t('rem_feeling_worse', activeLanguage) },
                 ].map(opt => (
                   <button
                     key={opt.id}
                     type="button"
                     onClick={() => setFeeling(opt.id as any)}
-                    className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all ${
+                    className={`py-2 px-2.5 rounded-xl border text-xs font-bold transition-all text-center ${
                       feeling === opt.id
                         ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
                         : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -234,7 +231,7 @@ export const RemindersPage: React.FC = () => {
 
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                Are you noticing any of these symptoms?
+                {t('rem_any_symptoms', activeLanguage)}
               </label>
               <div className="space-y-1.5">
                 {potentialSymptoms.map(sym => {
@@ -266,18 +263,29 @@ export const RemindersPage: React.FC = () => {
                 id="meds-taken"
                 checked={completedMeds}
                 onChange={e => setCompletedMeds(e.target.checked)}
-                className="rounded text-teal-600 focus:ring-teal-500 w-4 h-4"
+                className="rounded text-teal-600 focus:ring-teal-500 w-4 h-4 cursor-pointer"
               />
-              <label htmlFor="meds-taken" className="text-xs font-medium text-slate-700">
-                I have taken all my documented medicines as instructed today.
+              <label htmlFor="meds-taken" className="text-xs font-medium text-slate-700 cursor-pointer">
+                {t('rem_took_all_meds', activeLanguage)}
               </label>
+            </div>
+
+            <div>
+              <input
+                type="text"
+                value={notes}
+                onChange={e => setNotes(e.target.value)}
+                placeholder={t('rem_notes_placeholder', activeLanguage)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-teal-500 bg-slate-50 focus:bg-white"
+              />
             </div>
 
             <button
               type="submit"
-              className="w-full py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all"
+              disabled={submitting}
+              className="w-full py-2.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold shadow-xs transition-all active:scale-95"
             >
-              Submit Daily Check-In
+              {submitting ? t('rem_submitting', activeLanguage) : t('rem_submit_checkin', activeLanguage)}
             </button>
           </form>
         </div>
@@ -286,10 +294,10 @@ export const RemindersPage: React.FC = () => {
 
       {/* Recovery History Log */}
       {checkinHistory.length > 0 && (
-        <div className="mt-8 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
+        <div className="mt-8 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs">
           <h3 className="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
             <TrendingUp className="w-4 h-4 text-teal-600" />
-            Your Recent Self-Reported Check-In History
+            {t('rem_recent_history', activeLanguage)}
           </h3>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -322,7 +330,7 @@ export const RemindersPage: React.FC = () => {
             </table>
           </div>
           <p className="text-[10px] text-slate-400 mt-3 italic">
-            Note: Self-reported check-in history is an organizational aid and does not constitute certified medical recovery.
+            {t('rem_history_note', activeLanguage)}
           </p>
         </div>
       )}

@@ -1,20 +1,74 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Printer, Download, ShieldCheck, Heart, AlertTriangle, Calendar, PhoneCall } from 'lucide-react';
+import { t, localizeMedicalText } from '../utils/i18n';
+import { api } from '../utils/api';
+import { CarePlan } from '../types';
+import { Printer, Download, Heart, AlertTriangle } from 'lucide-react';
 
 export const FridgeSheetPage: React.FC = () => {
-  const { activePlan } = useAuth();
+  const { activePlan, activeLanguage } = useAuth();
+  const [displayPlan, setDisplayPlan] = useState<CarePlan | null>(activePlan || null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
-  if (!activePlan) {
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadPlan = async () => {
+      let currentPlan = activePlan;
+      if (!currentPlan) {
+        try {
+          const docs = await api.get<any[]>('/api/documents/list');
+          if (docs && docs.length > 0) {
+            const docDetails = await api.get<any>(`/api/documents/${docs[0].id}`);
+            currentPlan = docDetails.active_care_plan || docDetails.care_plan;
+          }
+        } catch (e) {
+          console.warn("Could not load initial care plan:", e);
+        }
+      }
+
+      if (!currentPlan) {
+        if (isMounted) setDisplayPlan(null);
+        return;
+      }
+
+      // If active language is non-English, proactively request latest verified translation
+      if (activeLanguage !== 'en') {
+        try {
+          const res = await api.post<any>('/api/careplan/translate', {
+            care_plan_id: currentPlan.id,
+            target_language: activeLanguage
+          });
+          if (isMounted && res?.care_plan) {
+            setDisplayPlan(res.care_plan);
+            return;
+          }
+        } catch (err) {
+          console.warn("Could not fetch translated fridge plan from API:", err);
+        }
+      }
+
+      if (isMounted) {
+        setDisplayPlan(currentPlan);
+      }
+    };
+
+    loadPlan();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [activePlan?.id, activeLanguage]);
+
+  if (!displayPlan) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-16 text-center">
-        <h2 className="text-xl font-bold text-slate-900">No Care Plan Available</h2>
-        <p className="text-xs text-slate-500 mt-2">Upload a discharge summary to generate a fridge sheet.</p>
+        <h2 className="text-xl font-bold text-slate-900">{t('fridge_no_plan', activeLanguage)}</h2>
+        <p className="text-sm text-slate-500 mt-2">{t('fridge_no_plan_desc', activeLanguage)}</p>
       </div>
     );
   }
-
-  const [downloading, setDownloading] = React.useState(false);
 
   const handlePrint = () => {
     window.print();
@@ -22,29 +76,16 @@ export const FridgeSheetPage: React.FC = () => {
 
   const handleDownloadPdf = async () => {
     setDownloading(true);
+    setDownloadError(null);
     try {
-      const response = await fetch(`/api/printable/fridge-sheet/${activePlan.id}`, {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('calmcare_token') || ''}`
-        }
-      });
-      if (response.ok) {
-        const blob = await response.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `CalmCare_Recovery_Sheet_${activePlan.id.slice(0, 8)}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-      } else {
-        // Fallback: browser print dialog
-        window.print();
-      }
-    } catch (e) {
+      const fallback = `CalmCare_Fridge_Sheet_${displayPlan.id.slice(0, 8)}_${activeLanguage}.pdf`;
+      await api.download(`/api/printable/fridge-sheet/${displayPlan.id}?lang=${encodeURIComponent(activeLanguage)}`, fallback);
+    } catch (e: any) {
       console.warn("Direct PDF download fallback to print:", e);
-      window.print();
+      setDownloadError(e.message || "Failed to download PDF. Opening print dialog instead.");
+      setTimeout(() => {
+        window.print();
+      }, 500);
     } finally {
       setDownloading(false);
     }
@@ -58,10 +99,10 @@ export const FridgeSheetPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
             <Printer className="w-6 h-6 text-teal-600" />
-            One-Page Refrigerator Care Sheet
+            {t('fridge_title', activeLanguage)}
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Physical, high-contrast action document a patient and family refer to every day.
+            {t('fridge_subtitle', activeLanguage)}
           </p>
         </div>
 
@@ -70,14 +111,14 @@ export const FridgeSheetPage: React.FC = () => {
             onClick={handlePrint}
             className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors"
           >
-            <Printer className="w-4 h-4" /> Print Document
+            <Printer className="w-4 h-4" /> {t('fridge_print_btn', activeLanguage)}
           </button>
           <button
             onClick={handleDownloadPdf}
             disabled={downloading}
             className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors disabled:opacity-50"
           >
-            <Download className="w-4 h-4" /> {downloading ? "Preparing PDF..." : "Download PDF"}
+            <Download className="w-4 h-4" /> {downloading ? t('fridge_downloading', activeLanguage) : t('fridge_download_btn', activeLanguage)}
           </button>
         </div>
       </div>
@@ -93,55 +134,62 @@ export const FridgeSheetPage: React.FC = () => {
             </div>
             <div>
               <h2 className="text-xl font-black text-slate-900 tracking-tight">
-                CALMCARE RECOVERY PLAN
+                {t('fridge_recovery_plan', activeLanguage)}
               </h2>
               <span className="text-[11px] text-teal-800 font-bold tracking-wider uppercase block">
-                Official Refrigerator Action Sheet
+                {t('fridge_action_sheet', activeLanguage)}
               </span>
             </div>
           </div>
 
           <div className="text-right">
             <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-              ✓ SOURCE VERIFIED
+              ✓ {t('verified_stamp', activeLanguage)}
             </span>
-            <span className="text-[10px] text-slate-400 block mt-1">Date: {activePlan.created_at.slice(0, 10)}</span>
+            <span className="text-[10px] text-slate-400 block mt-1">{t('fridge_lbl_date', activeLanguage)}: {displayPlan.created_at.slice(0, 10)}</span>
           </div>
         </div>
 
         {/* Patient / Diagnosis Summary */}
         <div className="p-3 bg-teal-50/70 rounded-xl border border-teal-200 mb-5">
           <span className="text-[10px] font-bold uppercase tracking-wider text-teal-800 block">
-            Condition Summary
+            {t('sec_findings', activeLanguage)}
           </span>
           <p className="text-sm font-bold text-teal-950 mt-0.5">
-            {activePlan.plain_diagnosis}
+            {localizeMedicalText(displayPlan.plain_diagnosis, activeLanguage)}
           </p>
         </div>
 
         {/* 1. Medicines Table */}
         <div className="mb-5">
           <h3 className="text-xs font-black uppercase tracking-wider text-slate-900 mb-2 border-b border-slate-200 pb-1">
-            1. Medicines Schedule (Take Exactly as Prescribed)
+            1. {t('sec_medicines', activeLanguage)}
           </h3>
           <table className="w-full text-left text-xs border border-slate-200">
             <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
               <tr>
-                <th className="p-2 font-bold">Medicine</th>
-                <th className="p-2 font-bold">Dose</th>
-                <th className="p-2 font-bold">Frequency</th>
-                <th className="p-2 font-bold">Timing / Directions</th>
-                <th className="p-2 font-bold">Duration</th>
+                <th className="p-2 font-bold">{t('fridge_th_med', activeLanguage)}</th>
+                <th className="p-2 font-bold">{t('fridge_th_dose', activeLanguage)}</th>
+                <th className="p-2 font-bold">{t('fridge_th_freq', activeLanguage)}</th>
+                <th className="p-2 font-bold">{t('fridge_th_timing', activeLanguage)}</th>
+                <th className="p-2 font-bold">{t('fridge_th_duration', activeLanguage)}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {activePlan.medicines.map((m, i) => (
+              {displayPlan.medicines.map((m, i) => (
                 <tr key={i}>
-                  <td className="p-2 font-bold text-slate-900">{m.name}</td>
-                  <td className="p-2 font-mono font-bold text-teal-800">{m.dose} {m.unit}</td>
-                  <td className="p-2 font-medium">{m.frequency}</td>
-                  <td className="p-2 text-slate-700">{m.timing || 'With water'}</td>
-                  <td className="p-2 font-medium">{m.duration || 'As directed'}</td>
+                  <td className="p-2 font-bold text-slate-900">
+                    {m.name}
+                    {m.generic_name && (
+                      <span className="block text-[10px] text-slate-500 font-normal">{m.generic_name}</span>
+                    )}
+                  </td>
+                  <td className="p-2 font-mono font-bold text-teal-800">
+                    {m.prescribed_dose || (m.dose && m.dose !== 'Not specified' ? `${m.dose} ${m.unit}` : t('lbl_not_specified', activeLanguage))}
+                  </td>
+                  <td className="p-2 font-medium">{localizeMedicalText(m.frequency, activeLanguage)}</td>
+                  <td className="p-2 text-slate-700">{localizeMedicalText(m.timing, activeLanguage) || t('lbl_as_directed', activeLanguage)}</td>
+                  <td className="p-2 font-medium">{localizeMedicalText(m.duration, activeLanguage) || t('lbl_not_specified', activeLanguage)}</td>
                 </tr>
               ))}
             </tbody>
@@ -153,17 +201,17 @@ export const FridgeSheetPage: React.FC = () => {
           <div className="flex items-center justify-between mb-2">
             <h3 className="text-xs font-black uppercase tracking-wider text-rose-900 flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4 text-rose-600" />
-              2. Warning Signs — Return to Hospital Immediately If:
+              2. {t('sec_warnings', activeLanguage)}
             </h3>
             <span className="text-[11px] font-bold text-rose-700 bg-white px-2 py-0.5 rounded border border-rose-200">
-              Emergency: Call 108
+              {t('emergency_call_btn', activeLanguage)}
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-rose-950 font-medium">
-            {activePlan.warning_signs.map((w, idx) => (
+            {displayPlan.warning_signs.map((w, idx) => (
               <div key={idx} className="flex items-start gap-1.5">
                 <span className="text-rose-600 font-bold">•</span>
-                <span>{w.sign} ({w.plain_meaning})</span>
+                <span>{localizeMedicalText(w.sign, activeLanguage)} ({localizeMedicalText(w.plain_meaning, activeLanguage)})</span>
               </div>
             ))}
           </div>
@@ -173,26 +221,26 @@ export const FridgeSheetPage: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2 border-t border-slate-200">
           <div>
             <h4 className="font-bold uppercase tracking-wider text-slate-700 mb-1">
-              3. Next Hospital Review
+              3. {t('sec_appointment', activeLanguage)}
             </h4>
-            {activePlan.follow_ups.length > 0 ? (
+            {displayPlan.follow_ups.length > 0 ? (
               <p className="font-medium text-slate-900">
-                Date: <span className="font-bold text-teal-700">{activePlan.follow_ups[0].date || 'Confirm with clinic'}</span><br />
-                Department: {activePlan.follow_ups[0].department || 'OPD'}<br />
-                Doctor: {activePlan.follow_ups[0].doctor || 'Consultant'}
+                {t('fridge_lbl_date', activeLanguage)} <span className="font-bold text-teal-700">{displayPlan.follow_ups[0].date || t('lbl_confirm_clinic', activeLanguage)}</span><br />
+                {t('fridge_lbl_dept', activeLanguage)} {displayPlan.follow_ups[0].department || t('lbl_opd', activeLanguage)}<br />
+                {t('fridge_lbl_doctor', activeLanguage)} {displayPlan.follow_ups[0].doctor || t('lbl_consultant', activeLanguage)}
               </p>
             ) : (
-              <p className="text-slate-500">Call hospital to confirm follow-up date.</p>
+              <p className="text-slate-500">{t('fridge_confirm_hospital', activeLanguage)}</p>
             )}
           </div>
 
           <div>
             <h4 className="font-bold uppercase tracking-wider text-slate-700 mb-1">
-              4. Key Activity & Diet Restrictions
+              4. {t('sec_home_care', activeLanguage)}
             </h4>
-            {activePlan.instructions.slice(0, 3).map((inst, i) => (
+            {displayPlan.instructions.slice(0, 3).map((inst, i) => (
               <p key={i} className="text-slate-800">
-                • {inst.source_instruction}
+                • {localizeMedicalText(inst.plain_language_explanation || inst.source_instruction, activeLanguage)}
               </p>
             ))}
           </div>
@@ -200,7 +248,7 @@ export const FridgeSheetPage: React.FC = () => {
 
         {/* Footer Notice */}
         <div className="mt-6 pt-3 border-t border-slate-200 text-[10px] text-slate-400 text-center">
-          CalmCare Healthcare Companion • Preserves discharge summary instructions. In medical emergency, call 108.
+          {t('fridge_footer_note', activeLanguage)}
         </div>
       </div>
 

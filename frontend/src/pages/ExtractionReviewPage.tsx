@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../utils/api';
 import { CarePlan, MedicineItem } from '../types';
+import { t } from '../utils/i18n';
 import { FileSearch, CheckCircle2, AlertTriangle, Edit3, ShieldCheck, ArrowRight } from 'lucide-react';
 
 interface ExtractionReviewPageProps {
@@ -9,7 +10,7 @@ interface ExtractionReviewPageProps {
 }
 
 export const ExtractionReviewPage: React.FC<ExtractionReviewPageProps> = ({ onNavigate }) => {
-  const { activePlan, setActivePlan } = useAuth();
+  const { activePlan, setActivePlan, activeLanguage } = useAuth();
   const [editingMedId, setEditingMedId] = useState<string | null>(null);
   const [editDose, setEditDose] = useState('');
   const [editUnit, setEditUnit] = useState('');
@@ -21,12 +22,12 @@ export const ExtractionReviewPage: React.FC<ExtractionReviewPageProps> = ({ onNa
   if (!activePlan) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-16 text-center">
-        <h2 className="text-xl font-bold text-slate-900">No Document to Review</h2>
+        <h2 className="text-xl font-bold text-slate-900">{t('review_no_doc', activeLanguage)}</h2>
         <button
           onClick={() => onNavigate('upload')}
           className="mt-4 px-4 py-2 bg-teal-600 text-white rounded-xl text-xs font-bold"
         >
-          Go to Upload
+          {t('plan_go_upload', activeLanguage)}
         </button>
       </div>
     );
@@ -72,10 +73,10 @@ export const ExtractionReviewPage: React.FC<ExtractionReviewPageProps> = ({ onNa
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
             <FileSearch className="w-6 h-6 text-teal-600" />
-            Step 4: Extraction Review & Source Comparison
+            {t('review_title', activeLanguage)}
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Compare extracted clinical facts against the original source sentences. Correct any unclear numbers before finalizing your plan.
+            {t('review_subtitle', activeLanguage)}
           </p>
         </div>
 
@@ -84,13 +85,13 @@ export const ExtractionReviewPage: React.FC<ExtractionReviewPageProps> = ({ onNa
             onClick={() => onNavigate('careplan')}
             className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-colors"
           >
-            Care Plan
+            {t('nav_care_plan', activeLanguage)}
           </button>
           <button
             onClick={() => onNavigate('recovery-guide')}
             className="px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold shadow-md shadow-teal-500/20 flex items-center gap-1.5 transition-colors"
           >
-            Understand Summary Guide <ArrowRight className="w-4 h-4" />
+            {t('review_btn_proceed', activeLanguage)} <ArrowRight className="w-4 h-4" />
           </button>
         </div>
       </div>
@@ -117,7 +118,7 @@ export const ExtractionReviewPage: React.FC<ExtractionReviewPageProps> = ({ onNa
               <div>
                 <h3 className="text-sm font-bold text-slate-900">{med.name}</h3>
                 <span className="text-xs text-slate-500 font-medium">
-                  Prescription: {med.dose} {med.unit} • {med.frequency} • {med.duration || 'As directed'}
+                  Prescription: {med.prescribed_dose || (med.dose && med.dose !== 'Not specified' ? `${med.dose} ${med.unit}` : 'Not specified')} • {med.frequency} • {med.duration || 'Not specified'}
                 </span>
               </div>
 

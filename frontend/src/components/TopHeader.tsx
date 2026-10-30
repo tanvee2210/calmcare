@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
   Menu,
@@ -42,6 +42,54 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [a11yModalOpen, setA11yModalOpen] = useState(false);
 
+  // Font Size Adjuster (A−, A, A+) with persistence across pages
+  const FONT_LEVELS = [
+    { key: 'small', px: '14px', label: '87.5%' },
+    { key: 'normal', px: '16px', label: '100%' },
+    { key: 'large', px: '18.5px', label: '115%' },
+    { key: 'xlarge', px: '21px', label: '130%' },
+  ];
+
+  const [fontLevelIndex, setFontLevelIndex] = useState<number>(() => {
+    const saved = localStorage.getItem('calmcare_font_level');
+    if (saved !== null) {
+      const parsed = parseInt(saved, 10);
+      if (!isNaN(parsed) && parsed >= 0 && parsed <= 3) return parsed;
+    }
+    const a11ySaved = localStorage.getItem('calmcare_a11y_settings');
+    if (a11ySaved) {
+      try {
+        const parsed = JSON.parse(a11ySaved);
+        if (parsed.fontSize === 'large') return 2;
+        if (parsed.fontSize === 'xlarge') return 3;
+      } catch (e) {}
+    }
+    return 1; // Default 16px (100%)
+  });
+
+  const applyFontLevel = (index: number) => {
+    const clamped = Math.max(0, Math.min(FONT_LEVELS.length - 1, index));
+    setFontLevelIndex(clamped);
+    const selected = FONT_LEVELS[clamped];
+    document.documentElement.style.fontSize = selected.px;
+    localStorage.setItem('calmcare_font_level', clamped.toString());
+
+    try {
+      const existing = localStorage.getItem('calmcare_a11y_settings');
+      const parsed = existing ? JSON.parse(existing) : {};
+      parsed.fontSize = clamped === 0 ? 'normal' : clamped === 2 ? 'large' : clamped === 3 ? 'xlarge' : 'normal';
+      localStorage.setItem('calmcare_a11y_settings', JSON.stringify(parsed));
+    } catch (e) {}
+  };
+
+  useEffect(() => {
+    const saved = localStorage.getItem('calmcare_font_level');
+    const idx = saved !== null ? parseInt(saved, 10) : fontLevelIndex;
+    if (!isNaN(idx) && FONT_LEVELS[idx]) {
+      document.documentElement.style.fontSize = FONT_LEVELS[idx].px;
+    }
+  }, []);
+
   const activeLanguage = language || 'en';
 
   const getPageTitle = (tab: string): string => {
@@ -51,7 +99,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       case 'upload':
         return t('nav_upload', activeLanguage);
       case 'review':
-        return 'Verify Extracted Information';
+        return t('nav_verified', activeLanguage);
       case 'careplan':
         return t('nav_care_plan', activeLanguage);
       case 'recovery-guide':
@@ -63,7 +111,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       case 'teachback':
         return t('nav_teach_back', activeLanguage);
       case 'fridgesheet':
-        return 'Fridge Sheet Schedule';
+        return t('fridge_title', activeLanguage);
       case 'reminders':
         return t('nav_reminders', activeLanguage);
       case 'caregivers':
@@ -72,11 +120,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       case 'fidelity':
         return t('nav_eval_dashboard', activeLanguage);
       case 'diff':
-        return 'Discharge Version Comparison';
+        return t('nav_version_compare', activeLanguage);
       case 'settings':
-        return 'Settings & Data Privacy';
+        return t('nav_settings', activeLanguage);
       default:
-        return 'Recovery Dashboard';
+        return t('nav_dashboard', activeLanguage);
     }
   };
 
@@ -140,8 +188,49 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </div>
             </div>
 
-            {/* Right: Accessibility + Language Selector + User Dropdown */}
+            {/* Right: Font Adjuster + Accessibility + Language Selector + User Dropdown */}
             <div className="flex items-center gap-2 relative">
+              {/* Compact A−, A, A+ Font Size Adjuster */}
+              <div
+                className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200 shadow-2xs"
+                role="group"
+                aria-label="Text size control"
+              >
+                <button
+                  type="button"
+                  onClick={() => applyFontLevel(fontLevelIndex - 1)}
+                  disabled={fontLevelIndex === 0}
+                  className="px-2 py-1 rounded-lg text-xs font-bold transition-all text-slate-700 hover:text-slate-900 hover:bg-white active:scale-95 disabled:opacity-35 disabled:hover:bg-transparent"
+                  title="Decrease text size (A−)"
+                  aria-label="Decrease text size"
+                >
+                  A−
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyFontLevel(1)}
+                  className={`px-2 py-1 rounded-lg text-xs font-bold transition-all active:scale-95 ${
+                    fontLevelIndex === 1
+                      ? 'bg-teal-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:text-slate-900 hover:bg-white'
+                  }`}
+                  title="Default text size (A)"
+                  aria-label="Default text size"
+                >
+                  A
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyFontLevel(fontLevelIndex + 1)}
+                  disabled={fontLevelIndex === FONT_LEVELS.length - 1}
+                  className="px-2 py-1 rounded-lg text-xs font-bold transition-all text-slate-700 hover:text-slate-900 hover:bg-white active:scale-95 disabled:opacity-35 disabled:hover:bg-transparent"
+                  title="Increase text size (A+)"
+                  aria-label="Increase text size"
+                >
+                  A+
+                </button>
+              </div>
+
               {/* Accessibility Settings Trigger */}
               <button
                 onClick={() => setA11yModalOpen(true)}

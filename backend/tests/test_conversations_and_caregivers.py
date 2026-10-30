@@ -1,8 +1,7 @@
 import pytest
-from fastapi.testclient import TestClient
-from app.main import app
+from tests.client_helper import get_test_client
 
-client = TestClient(app)
+client = get_test_client()
 
 import uuid
 
