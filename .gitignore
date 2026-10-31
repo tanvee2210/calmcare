@@ -9,11 +9,12 @@
 .env.production
 .env.staging
 
-# --- Data & Models (Rule 2 / Rule 11: NEVER commit pack data or model weights) ---
-data/
-**/data/
-models/
-**/models/
+# --- Data & Models (Rule 2 / Rule 11: NEVER commit pack raw data or downloaded ML weights) ---
+/data/
+FULL_CODE/data/
+FULL_CODE/pipeline/data/
+/models/
+FULL_CODE/models/
 *.safetensors
 *.bin
 *.pt
@@ -21,6 +22,12 @@ models/
 *.onnx
 *.pkl
 *.pickle
+
+# Explicitly ensure backend code models and application data are tracked
+!FULL_CODE/backend/app/models/
+!FULL_CODE/backend/app/models/**
+!FULL_CODE/backend/app/data/
+!FULL_CODE/backend/app/data/**
 
 # --- Database Files & Dumps (Rule 2: NEVER commit db files or dumps) ---
 *.db
