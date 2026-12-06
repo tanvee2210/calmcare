@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { api } from '../utils/api';
+import { api, API_BASE } from '../utils/api';
 import { CarePlan, MedicineItem } from '../types';
 import { AudioPlayer } from '../components/AudioPlayer';
 import { EmergencyBanner } from '../components/EmergencyBanner';
@@ -93,7 +93,7 @@ export const CarePlanOverviewPage: React.FC<CarePlanOverviewPageProps> = ({ onNa
     e.preventDefault();
     if (!activePlan) return;
     try {
-      const response = await fetch(`/api/printable/calendar-export/${activePlan.id}`, {
+      const response = await fetch(`${API_BASE}/api/printable/calendar-export/${activePlan.id}`, {
         headers: {
           Authorization: `Bearer ${localStorage.getItem('calmcare_token') || ''}`
         }
