@@ -5,19 +5,37 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "calmcare.db")
+import threading
 
-def get_db_connection():
-    conn = sqlite3.connect(DB_PATH)
+DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "calmcare.db")
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_PATHS: set[str] = set()
+
+def _connect() -> sqlite3.Connection:
+    db_dir = os.path.dirname(DB_PATH)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA journal_mode = WAL;")
+    try:
+        conn.execute("PRAGMA journal_mode = WAL;")
+    except sqlite3.OperationalError:
+        pass
     return conn
 
+def get_db_connection():
+    abs_path = os.path.abspath(DB_PATH)
+    if abs_path not in _INITIALIZED_PATHS:
+        init_db()
+    return _connect()
+
 def init_db():
-    conn = get_db_connection()
-    with conn:
-        conn.executescript("""
+    with _INIT_LOCK:
+        conn = _connect()
+        try:
+            with conn:
+                conn.executescript("""
         CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
             email TEXT UNIQUE NOT NULL,
@@ -179,7 +197,9 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_chat_messages_conv ON chat_messages(conversation_id);
         CREATE INDEX IF NOT EXISTS idx_resets_token ON password_resets(token);
         """)
-    conn.close()
+            _INITIALIZED_PATHS.add(os.path.abspath(DB_PATH))
+        finally:
+            conn.close()
 
 def log_audit_event(user_id: Optional[str], event_type: str, details: Dict[str, Any]):
     try:
